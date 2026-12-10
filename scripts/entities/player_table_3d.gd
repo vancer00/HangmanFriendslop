@@ -1,0 +1,309 @@
+class_name PlayerTable3D
+extends Node3D
+
+## Builds a single player's scarred oak dungeon table, chair, life candles,
+## 4-slot ability tray, throwable rack, and (for Seat 0) the QWERTY LetterBoard3D & Slate.
+
+@export var seat_index: int = 0
+@export var is_human_seat: bool = false
+
+var letter_board: LetterBoard3D
+var slate_word_label: Label3D
+var slate_info_label: Label3D
+var slate_timer_label: Label3D
+var gamble_lever_mesh: MeshInstance3D
+var gamble_lever_mat: StandardMaterial3D
+
+var _candle_flames: Array[Node3D] = []
+var _ability_slots: Array[Node3D] = []
+var _throwable_slots: Array[Node3D] = []
+var _squeaky_slot: Node3D
+var _exposed_label: Label3D
+
+
+func _ready() -> void:
+	_build_table_and_chair()
+	_build_trays()
+	if is_human_seat:
+		_build_human_controls()
+
+
+func _build_table_and_chair() -> void:
+	var wood_mat := StandardMaterial3D.new()
+	wood_mat.albedo_texture = DungeonTextures.get_wood_texture()
+	wood_mat.roughness = 0.85
+
+	# Tabletop at Y = 0.82m
+	var top := MeshInstance3D.new()
+	var tbox := BoxMesh.new()
+	tbox.size = Vector3(1.32, 0.06, 0.78)
+	top.mesh = tbox
+	top.position = Vector3(0.0, 0.79, 0.0)
+	top.material_override = wood_mat
+	add_child(top)
+
+	# Static collider for tabletop so thrown props bounce off tables
+	var tcol_body := StaticBody3D.new()
+	tcol_body.collision_layer = 1
+	var tcol := CollisionShape3D.new()
+	var cbox := BoxShape3D.new()
+	cbox.size = Vector3(1.32, 0.06, 0.78)
+	tcol.shape = cbox
+	tcol_body.position = Vector3(0.0, 0.79, 0.0)
+	tcol_body.add_child(tcol)
+	add_child(tcol_body)
+
+	# 4 Legs
+	for lx in [-0.58, 0.58]:
+		for lz in [-0.32, 0.32]:
+			var leg := MeshInstance3D.new()
+			var lbox := BoxMesh.new()
+			lbox.size = Vector3(0.08, 0.76, 0.08)
+			leg.mesh = lbox
+			leg.position = Vector3(lx, 0.38, lz)
+			leg.material_override = wood_mat
+			add_child(leg)
+
+	# Chair behind table (+Z in local table space)
+	var chair := MeshInstance3D.new()
+	var chbox := BoxMesh.new()
+	chbox.size = Vector3(0.52, 0.06, 0.50)
+	chair.mesh = chbox
+	chair.position = Vector3(0.0, 0.48, 0.62)
+	chair.material_override = wood_mat
+	add_child(chair)
+
+
+func _build_trays() -> void:
+	# 4 Ability slots on left side of table
+	for i in 4:
+		var slot := Node3D.new()
+		slot.position = Vector3(-0.48 + (i % 2) * 0.14, 0.82, -0.08 + int(i / 2) * 0.16)
+		add_child(slot)
+		_ability_slots.append(slot)
+
+	# 3 Tactical Throwable slots + Squeaky Hammer holster on right side
+	for i in 3:
+		var tslot := Node3D.new()
+		tslot.position = Vector3(0.38 + (i % 2) * 0.14, 0.82, -0.10 + int(i / 2) * 0.16)
+		add_child(tslot)
+		_throwable_slots.append(tslot)
+
+	_squeaky_slot = Node3D.new()
+	_squeaky_slot.position = Vector3(0.52, 0.82, 0.14)
+	add_child(_squeaky_slot)
+
+	_exposed_label = Label3D.new()
+	_exposed_label.position = Vector3(-0.42, 1.05, 0.0)
+	_exposed_label.font_size = 24
+	_exposed_label.pixel_size = 0.0022
+	_exposed_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_exposed_label.modulate = Color(1.0, 0.9, 0.4)
+	_exposed_label.visible = false
+	add_child(_exposed_label)
+
+
+func _build_human_controls() -> void:
+	# QWERTY Letter Board in center of human table
+	letter_board = LetterBoard3D.new()
+	letter_board.position = Vector3(-0.02, 0.825, 0.14)
+	letter_board.rotation_degrees = Vector3(10.0, 0.0, 0.0)
+	add_child(letter_board)
+
+	# Angled Tabletop Slate at far edge of human table (-Z)
+	var slate := MeshInstance3D.new()
+	var sbox := BoxMesh.new()
+	sbox.size = Vector3(0.86, 0.28, 0.03)
+	slate.mesh = sbox
+	slate.position = Vector3(0.0, 0.95, -0.26)
+	slate.rotation_degrees = Vector3(-24.0, 0.0, 0.0)
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color(0.08, 0.09, 0.1)
+	smat.roughness = 0.9
+	slate.material_override = smat
+	add_child(slate)
+
+	slate_word_label = Label3D.new()
+	slate_word_label.position = Vector3(0.0, 0.01, 0.02)
+	slate_word_label.font_size = 36
+	slate_word_label.pixel_size = 0.0018
+	slate_word_label.modulate = Color(0.95, 0.92, 0.82)
+	slate.add_child(slate_word_label)
+
+	slate_info_label = Label3D.new()
+	slate_info_label.position = Vector3(0.0, -0.075, 0.02)
+	slate_info_label.font_size = 20
+	slate_info_label.pixel_size = 0.0014
+	slate_info_label.modulate = Color(0.88, 0.72, 0.42)
+	slate_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	slate_info_label.width = 480.0
+	slate.add_child(slate_info_label)
+
+	slate_timer_label = Label3D.new()
+	slate_timer_label.position = Vector3(0.0, 0.095, 0.02)
+	slate_timer_label.font_size = 24
+	slate_timer_label.pixel_size = 0.0015
+	slate_timer_label.modulate = Color(0.95, 0.45, 0.32)
+	slate.add_child(slate_timer_label)
+
+	# Cold Gamble Lever on front-left corner
+	var lever_body := StaticBody3D.new()
+	lever_body.position = Vector3(-0.56, 0.84, 0.24)
+	lever_body.collision_layer = 2
+	lever_body.set_meta("interact_type", "cold_gamble")
+	add_child(lever_body)
+
+	var lcol := CollisionShape3D.new()
+	var lshape := BoxShape3D.new()
+	lshape.size = Vector3(0.10, 0.14, 0.10)
+	lcol.shape = lshape
+	lever_body.add_child(lcol)
+
+	gamble_lever_mesh = MeshInstance3D.new()
+	var lm := CylinderMesh.new()
+	lm.top_radius = 0.025
+	lm.bottom_radius = 0.035
+	lm.height = 0.12
+	gamble_lever_mesh.mesh = lm
+	gamble_lever_mat = StandardMaterial3D.new()
+	gamble_lever_mat.albedo_color = Color(0.88, 0.65, 0.18)
+	gamble_lever_mat.emission_enabled = true
+	gamble_lever_mat.emission = Color(0.85, 0.55, 0.1)
+	gamble_lever_mesh.material_override = gamble_lever_mat
+	lever_body.add_child(gamble_lever_mesh)
+
+
+func sync_seat(seat: GameState.PlayerSeat, state: GameState) -> void:
+	_sync_candles(seat.lives if seat.alive else 0)
+	_sync_ability_tray(seat, state)
+	_sync_throwable_rack(seat)
+
+	if seat.exposed_turns > 0 and not seat.is_human:
+		var names: Array[String] = []
+		for id in seat.ability_items:
+			names.append(String(ItemCatalog.get_item(id).get("name", id)))
+		_exposed_label.text = "EXPOSED:\n" + (", ".join(names) if not names.is_empty() else "(None)")
+		_exposed_label.visible = true
+	else:
+		_exposed_label.visible = false
+
+	if is_human_seat and letter_board != null:
+		letter_board.sync_with_state(state)
+		var can_cg := state.can_cold_gamble() and state.turn_index == 0
+		gamble_lever_mat.emission_energy_multiplier = 1.6 if can_cg else 0.05
+		gamble_lever_mat.albedo_color = Color(0.95, 0.72, 0.2) if can_cg else Color(0.3, 0.26, 0.2)
+
+		slate_word_label.text = state.get_masked_display()
+		var clue_part := ("\nCLUE: " + state.clue) if state.is_clue_visible() else ""
+		var dt_part := "  [DOUBLE TROUBLE!]" if state.double_trouble_active else ""
+		slate_info_label.text = "Category: %s%s%s" % [state.category, dt_part, clue_part]
+		var active_s := state.get_active_seat()
+		var t_val := state.solve_timer if state.phase == GameState.Phase.WORD_SOLVE_PHASE else state.letter_timer
+		slate_timer_label.text = "%s's Turn — %.0fs | Limbs: %d/6" % [
+			active_s.display_name if active_s else "", ceilf(t_val), state.limbs
+		]
+
+
+func _sync_candles(lives: int) -> void:
+	for c in _candle_flames:
+		c.queue_free()
+	_candle_flames.clear()
+
+	var count := clampi(lives, 0, 7)
+	for i in count:
+		var candle := Node3D.new()
+		candle.position = Vector3(-0.36 + i * 0.085, 0.82, -0.32)
+		add_child(candle)
+		_candle_flames.append(candle)
+
+		var wax := MeshInstance3D.new()
+		var wm := CylinderMesh.new()
+		wm.top_radius = 0.02
+		wm.bottom_radius = 0.022
+		wm.height = 0.11
+		wax.mesh = wm
+		wax.position = Vector3(0, 0.055, 0)
+		var wmat := StandardMaterial3D.new()
+		wmat.albedo_color = Color(0.85, 0.8, 0.68)
+		wax.material_override = wmat
+		candle.add_child(wax)
+
+		var flame := MeshInstance3D.new()
+		var fm := SphereMesh.new()
+		fm.radius = 0.016
+		fm.height = 0.036
+		flame.mesh = fm
+		flame.position = Vector3(0, 0.125, 0)
+		var fmat := StandardMaterial3D.new()
+		fmat.albedo_color = Color(1.0, 0.72, 0.2)
+		fmat.emission_enabled = true
+		fmat.emission = Color(1.0, 0.55, 0.1)
+		fmat.emission_energy_multiplier = 2.5
+		flame.material_override = fmat
+		candle.add_child(flame)
+
+
+func _sync_ability_tray(seat: GameState.PlayerSeat, _state: GameState) -> void:
+	for i in _ability_slots.size():
+		for child in _ability_slots[i].get_children():
+			child.queue_free()
+		if i >= seat.ability_items.size():
+			continue
+		var item_id: String = seat.ability_items[i]
+		var vis := PropMeshFactory.create_item_visual(item_id)
+		_ability_slots[i].add_child(vis)
+
+		if is_human_seat:
+			var body := StaticBody3D.new()
+			body.collision_layer = 2
+			body.set_meta("interact_type", "ability_item")
+			body.set_meta("item_id", item_id)
+			var col := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = Vector3(0.11, 0.12, 0.11)
+			col.shape = box
+			col.position = Vector3(0, 0.06, 0)
+			body.add_child(col)
+			_ability_slots[i].add_child(body)
+
+
+func _sync_throwable_rack(seat: GameState.PlayerSeat) -> void:
+	for i in _throwable_slots.size():
+		for child in _throwable_slots[i].get_children():
+			child.queue_free()
+		if i >= seat.throwables.size():
+			continue
+		var item_id: String = seat.throwables[i]
+		var vis := PropMeshFactory.create_item_visual(item_id)
+		_throwable_slots[i].add_child(vis)
+
+		if is_human_seat:
+			var body := StaticBody3D.new()
+			body.collision_layer = 2
+			body.set_meta("interact_type", "throwable_pickup")
+			body.set_meta("item_id", item_id)
+			var col := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = Vector3(0.14, 0.14, 0.14)
+			col.shape = box
+			col.position = Vector3(0, 0.06, 0)
+			body.add_child(col)
+			_throwable_slots[i].add_child(body)
+
+	for child in _squeaky_slot.get_children():
+		child.queue_free()
+	if seat.alive:
+		var sq_vis := PropMeshFactory.create_item_visual("squeaky_hammer")
+		_squeaky_slot.add_child(sq_vis)
+		if is_human_seat:
+			var sq_body := StaticBody3D.new()
+			sq_body.collision_layer = 2
+			sq_body.set_meta("interact_type", "throwable_pickup")
+			sq_body.set_meta("item_id", "squeaky_hammer")
+			var col := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = Vector3(0.14, 0.16, 0.14)
+			col.shape = box
+			col.position = Vector3(0, 0.07, 0)
+			sq_body.add_child(col)
+			_squeaky_slot.add_child(sq_body)

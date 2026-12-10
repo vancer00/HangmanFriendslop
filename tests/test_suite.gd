@@ -1,0 +1,260 @@
+extends SceneTree
+
+## Headless automated test suite for Hangman: Friendslop Dungeon.
+## Run via: godot --headless --path . --script res://tests/test_suite.gd
+
+var _failures: Array[String] = []
+var _passed: int = 0
+
+
+func _init() -> void:
+	print("=== Running Hangman: Friendslop Dungeon Test Suite ===")
+	_test_word_bank_and_spaces()
+	_test_timers_and_cold_gamble()
+	_test_solve_betrayal_and_victim_comeback()
+	_test_endless_mode_waves_and_streak()
+	_test_all_11_abilities()
+	_test_all_8_throwables()
+	_test_save_and_store()
+	_test_ai_personalities_and_brain()
+
+	print("=== Results: %d passed, %d failed ===" % [_passed, _failures.size()])
+	if not _failures.is_empty():
+		for f in _failures:
+			printerr("FAIL: ", f)
+		quit(1)
+	else:
+		print("ALL TESTS PASSED!")
+		quit(0)
+
+
+func _assert(cond: bool, msg: String) -> void:
+	if cond:
+		_passed += 1
+	else:
+		_failures.append(msg)
+		printerr("ASSERTION FAILED: ", msg)
+
+
+func _new_test_save() -> SaveManager:
+	var path := "user://test_save_%d.json" % Time.get_ticks_usec()
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	return SaveManager.new(path)
+
+
+func _test_word_bank_and_spaces() -> void:
+	var counts := WordBank.get_all_counts()
+	_assert(int(counts["total"]) >= 500, "WordBank should have >= 500 entries, got %d" % int(counts["total"]))
+
+	var wb := WordBank.new()
+	var w2 := wb.pick_word(2)
+	var w3 := wb.pick_word(3)
+	var w4 := wb.pick_word(4)
+	_assert(w2["tier"] == 2 and not String(w2["word"]).is_empty(), "Tier 2 word valid")
+	_assert(w3["tier"] == 3 and not String(w3["word"]).is_empty(), "Tier 3 word valid")
+	_assert(w4["tier"] == 4 and not String(w4["word"]).is_empty(), "Tier 4 word valid")
+
+	var norm := GameState.normalize_phrase("  cast   iron  frying pan! ")
+	_assert(norm == "CAST IRON FRYING PAN", "normalize_phrase handles spaces & punctuation: " + norm)
+
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 1, 3)
+	mc.state.secret_word = "IRON MAIDEN"
+	var disp := mc.state.get_masked_display()
+	_assert(disp.contains("   "), "Spaces should appear as gaps in masked display")
+	_assert(mc.state.get_unguessed_secret_letters().size() == 8, "Space should not count as unguessed letter")
+
+
+func _test_timers_and_cold_gamble() -> void:
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 1, 5)
+	_assert(mc.state.seats[0].lives == 5, "Custom starting lives = 5")
+	mc.state.secret_word = "BRICK"
+
+	# Cold gamble available at start
+	_assert(mc.state.can_cold_gamble(), "Cold gamble available before first letter")
+	var bad_cg := mc.dispatch(GameCommands.guess_word(0, "WRONG", true))
+	_assert(bad_cg.get("ok", false) and mc.state.limbs == 2, "Failed cold gamble adds +2 limbs")
+	_assert(mc.state.turn_index == 1, "Turn advances after failed cold gamble")
+
+	# AI guesses a letter -> cold gamble now locked
+	mc.dispatch(GameCommands.guess_letter(1, "B"))
+	_assert(not mc.state.can_cold_gamble(), "Cold gamble locked after any letter guessed")
+
+	# AI entered 10s WORD_SOLVE_PHASE -> 10s expiry auto-passes safely!
+	_assert(mc.state.phase == GameState.Phase.WORD_SOLVE_PHASE, "Correct letter enters 10s solve phase")
+	mc.tick(10.5)
+	_assert(mc.state.phase == GameState.Phase.LETTER_PHASE and mc.state.turn_index == 0, "10s solve timeout auto-passes cleanly")
+	_assert(mc.state.limbs == 2, "10s solve timeout adds 0 limbs")
+
+	# 30s letter timeout adds +1 limb
+	mc.tick(30.5)
+	_assert(mc.state.limbs == 3, "30s letter timeout adds +1 limb")
+
+
+func _test_solve_betrayal_and_victim_comeback() -> void:
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 3, 3)
+	_assert(mc.state.seats.size() == 4, "4 seats total with 3 AIs")
+	mc.state.secret_word = "GALLOWS"
+
+	# Cold gamble win on turn 1 -> TARGET_SELECT
+	var win_cg := mc.dispatch(GameCommands.guess_word(0, "GALLOWS", true))
+	_assert(win_cg.get("correct", false), "Cold gamble correct")
+	_assert(mc.state.phase == GameState.Phase.TARGET_SELECT, "3+ players enters TARGET_SELECT")
+	mc.dispatch(GameCommands.pick_target(0, 2))
+	_assert(mc.state.seats[2].lives == 2, "Chosen rival loses 1 life")
+	_assert(mc.state.phase == GameState.Phase.ROUND_OVER, "Round ends after betrayal")
+
+	mc.start_next_round()
+	_assert(mc.state.turn_index == 2, "Victim Comeback: Seat 2 (who lost a life) starts next round")
+
+
+func _test_endless_mode_waves_and_streak() -> void:
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.ENDLESS)
+	_assert(mc.state.seats.size() == 2, "Endless Wave 1 starts with 1 AI")
+	_assert(mc.state.seats[0].lives == 3, "Endless starts with 3 lives")
+
+	# Test 10-correct-guess streak awards +1 life (uncapped!)
+	mc.state.secret_word = "ABCDEFGHIJKLM"
+	var letters := ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
+	for i in letters.size():
+		mc.state.turn_index = 0
+		mc.state.phase = GameState.Phase.LETTER_PHASE
+		mc.dispatch(GameCommands.guess_letter(0, letters[i]))
+	_assert(mc.state.seats[0].lives == 4, "10 correct guesses in Endless awards +1 life (4 total)")
+
+	# Miss resets streak
+	mc.state.turn_index = 0
+	mc.state.phase = GameState.Phase.LETTER_PHASE
+	mc.dispatch(GameCommands.guess_letter(0, "Z"))
+	_assert(mc.state.correct_streak == 0, "Wrong guess resets Endless streak to 0")
+
+	# Escalating waves at Round 3 and Round 6
+	mc.state.seats[0].ability_items = ["duct_tape"]
+	mc.state.round_number = 2
+	mc.start_next_round()
+	_assert(mc.state.seats.size() == 3, "Endless Round 3 expands to 2 AIs (3 seats)")
+	_assert(mc.state.seats[0].ability_items.has("duct_tape"), "Endless preserves unused ability items across rounds")
+	mc.state.round_number = 5
+	mc.start_next_round()
+	_assert(mc.state.seats.size() == 4, "Endless Round 6 expands to 3 AIs (4 seats)")
+
+
+func _test_all_11_abilities() -> void:
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 2, 3)
+	mc.state.secret_word = "AEIOU"
+	mc.state.guessed_letters = ["A", "E", "I", "O"]
+
+	# 1. Magnifying Glass blocked on final letter
+	mc.state.seats[0].ability_items = ["magnifying_glass", "duct_tape", "double_trouble", "brass_bell"]
+	var mg_block := mc.dispatch(GameCommands.use_ability(0, "magnifying_glass"))
+	_assert(not mg_block.get("ok", true), "Magnifying Glass blocked on final letter")
+
+	# Now allow it when 2+ letters remain
+	mc.state.guessed_letters = ["A", "E", "I"]
+	var mg_ok := mc.dispatch(GameCommands.use_ability(0, "magnifying_glass"))
+	_assert(mg_ok.get("ok", false) and mc.state.guessed_letters.size() == 4, "Magnifying Glass reveals 1 letter")
+
+	# 2. Duct Tape blocked at 0 limbs, works at 1+
+	var dt_block := mc.dispatch(GameCommands.use_ability(0, "duct_tape"))
+	_assert(not dt_block.get("ok", true), "Duct Tape blocked at 0 limbs")
+	mc.state.limbs = 2
+	var dt_ok := mc.dispatch(GameCommands.use_ability(0, "duct_tape"))
+	_assert(dt_ok.get("ok", false) and mc.state.limbs == 1, "Duct Tape removes 1 limb")
+
+	# 3. Double Trouble
+	var dbl := mc.dispatch(GameCommands.use_ability(0, "double_trouble"))
+	_assert(dbl.get("ok", false) and mc.state.double_trouble_active, "Double Trouble activates")
+
+	# 4. Brass Bell interrupts even AI's turn!
+	mc.state.turn_index = 1
+	mc.state.seats[0].ability_items = ["brass_bell"]
+	var bell := mc.dispatch(GameCommands.use_ability(0, "brass_bell"))
+	_assert(bell.get("ok", false) and mc.state.turn_index == 2, "Brass Bell skips AI turn in real time")
+
+	# 5. Ink Bomb, 6. Superglue, 7. Pickpocket Hook, 8. Vowel Scanner, 9. Loaded Dice, 10. Reverse Gear, 11. Voodoo Pin
+	mc.state.turn_index = 0
+	mc.state.phase = GameState.Phase.LETTER_PHASE
+	mc.state.seats[1].ability_items = ["duct_tape"]
+	mc.state.seats[0].ability_items = ["ink_bomb", "superglue", "pickpocket_hook", "vowel_scanner"]
+	_assert(mc.dispatch(GameCommands.use_ability(0, "ink_bomb", 1)).get("ok", false) and mc.state.seats[1].inked_turns == 1, "Ink Bomb applies")
+	_assert(mc.dispatch(GameCommands.use_ability(0, "superglue", -1, "Z")).get("ok", false) and mc.state.glued_letters.has("Z"), "Superglue locks key Z")
+	var glued_attempt := mc.dispatch(GameCommands.guess_letter(0, "Z"))
+	_assert(not glued_attempt.get("ok", true), "Glued key Z cannot be guessed")
+	_assert(mc.dispatch(GameCommands.use_ability(0, "pickpocket_hook", 1)).get("ok", false) and mc.state.seats[0].ability_items.has("duct_tape"), "Pickpocket Hook steals item")
+	var vs := mc.dispatch(GameCommands.use_ability(0, "vowel_scanner"))
+	_assert(vs.get("ok", false) and int(vs.get("vowel_count", -1)) == 1, "Vowel Scanner counts remaining vowels")
+
+	mc.state.seats[0].ability_items = ["loaded_dice", "reverse_gear", "voodoo_pin"]
+	var ld := mc.dispatch(GameCommands.use_ability(0, "loaded_dice"))
+	_assert(ld.get("ok", false), "Loaded Dice executes")
+	if mc.state.phase == GameState.Phase.LETTER_PHASE:
+		_assert(mc.dispatch(GameCommands.use_ability(0, "reverse_gear")).get("ok", false) and mc.state.turn_direction == -1, "Reverse Gear flips direction in 3p")
+		_assert(mc.dispatch(GameCommands.use_ability(0, "voodoo_pin", 2)).get("ok", false) and mc.state.seats[2].silenced_turns == 1, "Voodoo Pin silences rival")
+
+
+func _test_all_8_throwables() -> void:
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 2, 3)
+	mc.state.seats[1].ability_items = ["duct_tape", "brass_bell"]
+
+	_assert(mc.consume_throwable(0, "squeaky_hammer"), "Squeaky Hammer always available")
+	var h_sq := mc.dispatch(GameCommands.throw_prop_hit(0, "squeaky_hammer", "opponent", 1))
+	_assert(h_sq.get("ok", false) and int(h_sq.get("coins", 99)) == 0, "Squeaky Hammer gives 0 coins")
+
+	var h_rag := mc.dispatch(GameCommands.throw_prop_hit(0, "red_brick", "ragdoll", -1))
+	_assert(h_rag.get("ok", false), "Brick hits ragdoll")
+
+	var h_tom := mc.dispatch(GameCommands.throw_prop_hit(0, "rotten_tomato", "opponent", 1))
+	_assert(h_tom.get("ok", false) and mc.state.seats[1].tomato_turns == 1, "Tomato splats opponent")
+
+	var h_pan := mc.dispatch(GameCommands.throw_prop_hit(0, "frying_pan", "opponent", 1))
+	_assert(h_pan.get("ok", false) and mc.state.seats[1].ability_items.size() == 1, "Frying Pan knocks 1 item off opponent")
+
+	var h_cin := mc.dispatch(GameCommands.throw_prop_hit(0, "cinderblock", "opponent", 1))
+	_assert(h_cin.get("ok", false) and mc.state.seats[1].item_phase_cancelled, "Cinderblock cancels item phase")
+
+	var h_chk := mc.dispatch(GameCommands.throw_prop_hit(0, "rubber_chicken", "opponent", 1))
+	_assert(h_chk.get("ok", false) and mc.state.seats[2].stagger_penalty > 0.0, "Rubber Chicken AoE staggers all rivals")
+
+	var h_con := mc.dispatch(GameCommands.throw_prop_hit(0, "confetti_bomb", "opponent", 2))
+	_assert(h_con.get("ok", false) and mc.state.seats[2].confetti_turns == 1, "Confetti Bomb blinds opponent")
+
+	var h_air := mc.dispatch(GameCommands.throw_prop_hit(0, "paper_airplane", "opponent", 2))
+	_assert(h_air.get("ok", false) and mc.state.seats[2].exposed_turns >= 2, "Paper Airplane exposes opponent items")
+
+
+func _test_save_and_store() -> void:
+	var sm := _new_test_save()
+	sm.add_coins(200)
+	_assert(sm.purchase_item("frying_pan"), "Purchase Frying Pan (120 coins)")
+	_assert(sm.rope_coins == 80, "Coins deducted to 80")
+	_assert(sm.is_unlocked("frying_pan"), "Frying Pan unlocked in shared pool")
+	_assert(sm.get_unlocked_tactical_throwables().has("frying_pan"), "Unlocked throwable appears in pool")
+	_assert(not sm.purchase_item("cinderblock"), "Cannot afford Cinderblock (180 coins)")
+
+
+func _test_ai_personalities_and_brain() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	var sampled := AIPersonalities.sample_personalities(3, rng)
+	_assert(sampled.size() == 3, "Sampled 3 distinct personalities")
+	_assert(sampled[0]["id"] != sampled[1]["id"] and sampled[1]["id"] != sampled[2]["id"], "Personalities are unique")
+
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 1, 3)
+	mc.state.turn_index = 1
+	var p := AIPersonalities.get_by_id(mc.state.seats[1].personality_id)
+	var letter := AIBrain.choose_letter(mc.state, 1, p, rng)
+	_assert(letter.length() == 1 and letter >= "A" and letter <= "Z", "AIBrain chooses valid letter")

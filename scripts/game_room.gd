@@ -1,0 +1,930 @@
+extends Node3D
+
+## Main seated first-person 3D Dungeon Game Room.
+## Orchestrates circular 4-table layout, StickRagdoll, AI opponents,
+## dual mouse+keyboard controls, throwable physics, HUD, and Pause/End modals.
+
+const SEAT_POSITIONS := [
+	Vector3(0.0, 0.0, 3.1),   # Seat 0: South (Human)
+	Vector3(-3.1, 0.0, 0.0),  # Seat 1: West
+	Vector3(0.0, 0.0, -3.1),  # Seat 2: North
+	Vector3(3.1, 0.0, 0.0),   # Seat 3: East
+]
+const SEAT_ROT_Y := [0.0, -90.0, 180.0, 90.0]
+
+var driver: LocalMatchDriver
+var controller: MatchController
+var camera: SeatedCamera
+var hand_mount: Node3D
+var ragdoll: StickRagdoll
+var tables: Array[PlayerTable3D] = []
+var ai_views: Dictionary = {} # seat_idx -> AIOpponentView
+var marquee_label: Label3D
+var torch_lights: Array[OmniLight3D] = []
+var cage_light: SpotLight3D
+
+# Interaction state
+var _held_throwable: String = ""
+var _pending_ability_target: String = ""
+var _pending_superglue: bool = false
+var _cold_gamble_typing: bool = false
+var _typed_phrase: String = ""
+var _paused: bool = false
+
+# AI Turn Sequencer
+var _ai_busy: bool = false
+var _ai_throw_cooldown: float = 4.5
+var _rng := RandomNumberGenerator.new()
+
+# UI References
+var _retro_rect: ColorRect
+var _splat_rect: ColorRect
+var _splat_timer: float = 0.0
+var _hover_label: Label
+var _status_label: Label
+var _log_label: Label
+var _solve_panel: PanelContainer
+var _solve_input_label: Label
+var _solve_timer_label: Label
+var _round_modal: PanelContainer
+var _round_modal_label: Label
+var _round_next_btn: Button
+var _round_menu_btn: Button
+var _pause_modal: PanelContainer
+
+
+func _ready() -> void:
+	_rng.randomize()
+	_build_dungeon_environment()
+	_build_ragdoll_and_marquee()
+	_build_human_camera_and_hitbox()
+	_build_hud()
+
+	driver = LocalMatchDriver.new(GameSession.save_manager)
+	controller = driver.controller
+	_connect_controller_signals()
+
+	driver.start_match(GameSession.launch_mode, GameSession.launch_ai_count, GameSession.launch_starting_lives)
+	GameSession.sfx.start_music(float(GameSession.save_manager.settings.get("music_volume", 0.6)))
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _build_dungeon_environment() -> void:
+	# WorldEnvironment with eerie dark dungeon ambient & subtle fog
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.03, 0.03, 0.04)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.22, 0.25, 0.34)
+	env.ambient_light_energy = 0.75
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.06, 0.06, 0.08)
+	env.fog_density = 0.025
+	we.environment = env
+	add_child(we)
+
+	# Dirty Cobblestone Floor
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_texture = DungeonTextures.get_cobblestone_texture()
+	floor_mat.uv1_scale = Vector3(6, 6, 1)
+	floor_mat.roughness = 0.92
+
+	var floor_body := StaticBody3D.new()
+	floor_body.collision_layer = 1
+	add_child(floor_body)
+	var fcol := CollisionShape3D.new()
+	var fshape := BoxShape3D.new()
+	fshape.size = Vector3(16.0, 0.2, 16.0)
+	fcol.shape = fshape
+	fcol.position = Vector3(0, -0.1, 0)
+	floor_body.add_child(fcol)
+
+	var floor_mesh := MeshInstance3D.new()
+	var fm := BoxMesh.new()
+	fm.size = Vector3(16.0, 0.2, 16.0)
+	floor_mesh.mesh = fm
+	floor_mesh.position = Vector3(0, -0.1, 0)
+	floor_mesh.material_override = floor_mat
+	add_child(floor_mesh)
+
+	# Central recessed Iron Pit Grate directly under StickRagdoll
+	var grate := MeshInstance3D.new()
+	var gm := CylinderMesh.new()
+	gm.top_radius = 1.15
+	gm.bottom_radius = 1.15
+	gm.height = 0.04
+	grate.mesh = gm
+	grate.position = Vector3(0, 0.01, 0)
+	var gmat := StandardMaterial3D.new()
+	gmat.albedo_color = Color(0.08, 0.07, 0.08)
+	gmat.metallic = 0.7
+	gmat.roughness = 0.65
+	grate.material_override = gmat
+	add_child(grate)
+
+	# Octagonal Stone Walls + 8 Flickering Torches
+	var wall_mat := StandardMaterial3D.new()
+	wall_mat.albedo_texture = DungeonTextures.get_stone_wall_texture()
+	wall_mat.uv1_scale = Vector3(3, 2, 1)
+	wall_mat.roughness = 0.95
+
+	var radius := 7.4
+	for i in 8:
+		var ang := i * TAU / 8.0
+		var dir := Vector3(sin(ang), 0.0, cos(ang))
+		var wall := MeshInstance3D.new()
+		var wm := BoxMesh.new()
+		wm.size = Vector3(6.4, 5.6, 0.4)
+		wall.mesh = wm
+		wall.position = dir * radius + Vector3(0, 2.8, 0)
+		wall.rotation.y = ang
+		wall.material_override = wall_mat
+		add_child(wall)
+
+		# Wall Torch
+		var torch_pos := dir * (radius - 0.35) + Vector3(0, 2.45, 0)
+		var tl := OmniLight3D.new()
+		tl.position = torch_pos
+		tl.light_color = Color(1.0, 0.58, 0.24)
+		tl.light_energy = 2.6
+		tl.omni_range = 9.5
+		add_child(tl)
+		torch_lights.append(tl)
+
+		var flame := MeshInstance3D.new()
+		var flm := SphereMesh.new()
+		flm.radius = 0.08
+		flm.height = 0.18
+		flame.mesh = flm
+		flame.position = torch_pos
+		var fmat := StandardMaterial3D.new()
+		fmat.albedo_color = Color(1.0, 0.7, 0.2)
+		fmat.emission_enabled = true
+		fmat.emission = Color(1.0, 0.5, 0.1)
+		fmat.emission_energy_multiplier = 3.0
+		flame.material_override = fmat
+		add_child(flame)
+
+	# Ceiling Iron Rafters + Overhead Cage Lantern
+	var ceiling := MeshInstance3D.new()
+	var cm := BoxMesh.new()
+	cm.size = Vector3(16.0, 0.3, 16.0)
+	ceiling.mesh = cm
+	ceiling.position = Vector3(0, 5.5, 0)
+	ceiling.material_override = wall_mat
+	add_child(ceiling)
+
+	cage_light = SpotLight3D.new()
+	cage_light.position = Vector3(0.0, 4.9, 0.0)
+	cage_light.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	cage_light.light_color = Color(1.0, 0.88, 0.7)
+	cage_light.light_energy = 6.5
+	cage_light.spot_range = 10.0
+	cage_light.spot_angle = 58.0
+	cage_light.shadow_enabled = true
+	add_child(cage_light)
+
+
+func _build_ragdoll_and_marquee() -> void:
+	ragdoll = StickRagdoll.new()
+	ragdoll.set_blood_enabled(bool(GameSession.save_manager.settings.get("blood_enabled", true)))
+	add_child(ragdoll)
+
+	# Overhead Iron Marquee above the ragdoll (Y = 3.65m)
+	marquee_label = Label3D.new()
+	marquee_label.position = Vector3(0.0, 3.65, 0.0)
+	marquee_label.font_size = 42
+	marquee_label.pixel_size = 0.004
+	marquee_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	marquee_label.modulate = Color(0.95, 0.88, 0.72)
+	add_child(marquee_label)
+
+
+func _build_human_camera_and_hitbox() -> void:
+	camera = SeatedCamera.new()
+	camera.position = Vector3(0.0, 1.48, 3.84)
+	camera.sensitivity = float(GameSession.save_manager.settings.get("mouse_sensitivity", 0.0025))
+	camera.base_fov = float(GameSession.save_manager.settings.get("fov", 72.0))
+	add_child(camera)
+
+	hand_mount = Node3D.new()
+	hand_mount.position = Vector3(0.28, -0.22, -0.45)
+	camera.add_child(hand_mount)
+
+	# Human hitbox on Layer 8 so AIs can hit you with thrown props!
+	var hb := StaticBody3D.new()
+	hb.position = Vector3(0.0, 1.40, 3.84)
+	hb.collision_layer = 8
+	hb.set_meta("target_type", "human_player")
+	var col := CollisionShape3D.new()
+	var sp := SphereShape3D.new()
+	sp.radius = 0.38
+	col.shape = sp
+	hb.add_child(col)
+	add_child(hb)
+
+
+func _build_hud() -> void:
+	var canvas := CanvasLayer.new()
+	add_child(canvas)
+
+	# Retro PS1/Vignette Shader Overlay
+	_retro_rect = ColorRect.new()
+	_retro_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_retro_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh_mat := ShaderMaterial.new()
+	sh_mat.shader = load("res://shaders/dungeon_retro.gdshader")
+	sh_mat.set_shader_parameter("enabled", bool(GameSession.save_manager.settings.get("retro_shader", true)))
+	_retro_rect.material = sh_mat
+	canvas.add_child(_retro_rect)
+
+	# Tomato/Confetti Screen Splat Overlay
+	_splat_rect = ColorRect.new()
+	_splat_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_splat_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_splat_rect.color = Color(0.8, 0.1, 0.08, 0.0)
+	canvas.add_child(_splat_rect)
+
+	# Center Crosshair Dot
+	var cross := ColorRect.new()
+	cross.size = Vector2(6, 6)
+	cross.position = Vector2(637, 357)
+	cross.set_anchors_preset(Control.PRESET_CENTER)
+	cross.offset_left = -3
+	cross.offset_top = -3
+	cross.offset_right = 3
+	cross.offset_bottom = 3
+	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cross.color = Color(1.0, 0.95, 0.8, 0.85)
+	canvas.add_child(cross)
+
+	# Contextual Hover Prompt
+	_hover_label = Label.new()
+	_hover_label.set_anchors_preset(Control.PRESET_CENTER)
+	_hover_label.offset_left = -260
+	_hover_label.offset_right = 260
+	_hover_label.offset_top = 24
+	_hover_label.offset_bottom = 80
+	_hover_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hover_label.add_theme_font_size_override("font_size", 18)
+	_hover_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.65))
+	canvas.add_child(_hover_label)
+
+	# Top Status Banner
+	_status_label = Label.new()
+	_status_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_status_label.offset_top = 12
+	_status_label.offset_bottom = 52
+	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status_label.add_theme_font_size_override("font_size", 20)
+	_status_label.add_theme_color_override("font_color", Color(0.95, 0.9, 0.8))
+	canvas.add_child(_status_label)
+
+	# Bottom-Left Event Log
+	_log_label = Label.new()
+	_log_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_log_label.offset_left = 20
+	_log_label.offset_top = -95
+	_log_label.offset_right = 560
+	_log_label.offset_bottom = -16
+	_log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_log_label.add_theme_font_size_override("font_size", 15)
+	_log_label.add_theme_color_override("font_color", Color(0.85, 0.82, 0.76))
+	canvas.add_child(_log_label)
+
+	# Instant Type-to-Solve Parchment Overlay
+	_solve_panel = PanelContainer.new()
+	_solve_panel.visible = false
+	_solve_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_solve_panel.offset_left = -280
+	_solve_panel.offset_right = 280
+	_solve_panel.offset_top = -170
+	_solve_panel.offset_bottom = -55
+	var sp_sb := StyleBoxFlat.new()
+	sp_sb.bg_color = Color(0.14, 0.11, 0.09, 0.94)
+	sp_sb.border_color = Color(0.85, 0.65, 0.25)
+	sp_sb.set_border_width_all(2)
+	sp_sb.set_content_margin_all(12)
+	_solve_panel.add_theme_stylebox_override("panel", sp_sb)
+	canvas.add_child(_solve_panel)
+
+	var sv := VBoxContainer.new()
+	_solve_panel.add_child(sv)
+	_solve_timer_label = Label.new()
+	_solve_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_solve_timer_label.add_theme_font_size_override("font_size", 16)
+	_solve_timer_label.add_theme_color_override("font_color", Color(0.95, 0.6, 0.35))
+	sv.add_child(_solve_timer_label)
+
+	_solve_input_label = Label.new()
+	_solve_input_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_solve_input_label.add_theme_font_size_override("font_size", 26)
+	sv.add_child(_solve_input_label)
+
+	var pass_btn := Button.new()
+	pass_btn.text = "PASS / CANCEL [Tab]"
+	pass_btn.pressed.connect(_on_pass_or_cancel_solve)
+	sv.add_child(pass_btn)
+
+	# Round / Match Over Modal
+	_round_modal = PanelContainer.new()
+	_round_modal.visible = false
+	_round_modal.set_anchors_preset(Control.PRESET_CENTER)
+	_round_modal.offset_left = -250
+	_round_modal.offset_right = 250
+	_round_modal.offset_top = -120
+	_round_modal.offset_bottom = 120
+	_round_modal.add_theme_stylebox_override("panel", sp_sb)
+	canvas.add_child(_round_modal)
+
+	var rv := VBoxContainer.new()
+	rv.add_theme_constant_override("separation", 14)
+	_round_modal.add_child(rv)
+	_round_modal_label = Label.new()
+	_round_modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_round_modal_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_round_modal_label.add_theme_font_size_override("font_size", 20)
+	rv.add_child(_round_modal_label)
+
+	_round_next_btn = Button.new()
+	_round_next_btn.text = "NEXT ROUND"
+	_round_next_btn.custom_minimum_size = Vector2(0, 42)
+	_round_next_btn.pressed.connect(_on_next_round_pressed)
+	rv.add_child(_round_next_btn)
+
+	_round_menu_btn = Button.new()
+	_round_menu_btn.text = "MAIN MENU"
+	_round_menu_btn.custom_minimum_size = Vector2(0, 38)
+	_round_menu_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	rv.add_child(_round_menu_btn)
+
+	# Pause Modal
+	_pause_modal = PanelContainer.new()
+	_pause_modal.visible = false
+	_pause_modal.set_anchors_preset(Control.PRESET_CENTER)
+	_pause_modal.offset_left = -200
+	_pause_modal.offset_right = 200
+	_pause_modal.offset_top = -130
+	_pause_modal.offset_bottom = 130
+	_pause_modal.add_theme_stylebox_override("panel", sp_sb)
+	canvas.add_child(_pause_modal)
+
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 12)
+	_pause_modal.add_child(pv)
+	var p_hdr := Label.new()
+	p_hdr.text = "PAUSED"
+	p_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	p_hdr.add_theme_font_size_override("font_size", 24)
+	pv.add_child(p_hdr)
+	var res_btn := Button.new()
+	res_btn.text = "RESUME"
+	res_btn.pressed.connect(_toggle_pause)
+	pv.add_child(res_btn)
+	var ret_btn := Button.new()
+	ret_btn.text = "LEAVE TO MAIN MENU"
+	ret_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	pv.add_child(ret_btn)
+
+
+func _connect_controller_signals() -> void:
+	controller.round_started.connect(_on_round_started)
+	controller.turn_changed.connect(_on_turn_changed)
+	controller.letter_guessed.connect(_on_letter_guessed)
+	controller.limb_changed.connect(_on_limb_changed)
+	controller.ability_used.connect(_on_ability_used)
+	controller.throwable_hit.connect(_on_throwable_hit)
+	controller.round_ended.connect(_on_round_ended)
+	controller.match_ended.connect(_on_match_ended)
+	controller.log_message.connect(_on_log_message)
+
+
+func _rebuild_tables_and_ais() -> void:
+	for t in tables:
+		t.queue_free()
+	tables.clear()
+	for k in ai_views.keys():
+		ai_views[k].queue_free()
+	ai_views.clear()
+
+	for seat in controller.state.seats:
+		var idx := seat.seat_index
+		var tbl := PlayerTable3D.new()
+		tbl.seat_index = idx
+		tbl.is_human_seat = seat.is_human
+		tbl.position = SEAT_POSITIONS[idx]
+		tbl.rotation_degrees.y = SEAT_ROT_Y[idx]
+		add_child(tbl)
+		tables.append(tbl)
+
+		if not seat.is_human:
+			var ai_v := AIOpponentView.new()
+			ai_v.setup(idx, AIPersonalities.get_by_id(seat.personality_id))
+			ai_v.position = SEAT_POSITIONS[idx] + Vector3(0, 0, 0.58).rotated(Vector3.UP, deg_to_rad(SEAT_ROT_Y[idx]))
+			ai_v.rotation_degrees.y = SEAT_ROT_Y[idx]
+			add_child(ai_v)
+			ai_views[idx] = ai_v
+
+
+func _sync_all_views() -> void:
+	var st := controller.state
+	for i in st.seats.size():
+		if i < tables.size():
+			tables[i].sync_seat(st.seats[i], st)
+		if ai_views.has(i):
+			ai_views[i].sync_status(st.seats[i])
+
+	if marquee_label != null:
+		marquee_label.text = "%s\n[%s] • Limbs: %d/6" % [st.get_masked_display(), st.category, st.limbs]
+	GameSession.sfx.set_tension_limbs(st.limbs)
+
+	var human := st.get_seat(0)
+	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, st.correct_streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
+	var active := st.get_active_seat()
+	var t_rem := st.solve_timer if st.phase == GameState.Phase.WORD_SOLVE_PHASE else st.letter_timer
+	_status_label.text = "%s | Lives: %d | Coins: %d | Turn: %s (%.0fs)" % [
+		mode_tag, human.lives, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
+	]
+
+
+func _on_round_started(_r: int) -> void:
+	_round_modal.visible = false
+	_cold_gamble_typing = false
+	_typed_phrase = ""
+	_pending_ability_target = ""
+	_pending_superglue = false
+	_drop_held_throwable()
+	_rebuild_tables_and_ais()
+	ragdoll.set_limb_count(0)
+	_sync_all_views()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _on_turn_changed(seat_idx: int, phase: int) -> void:
+	_sync_all_views()
+	for k in ai_views.keys():
+		ai_views[k].set_look_target(SEAT_POSITIONS[seat_idx] + Vector3(0, 1.4, 0))
+
+	if phase == GameState.Phase.WORD_SOLVE_PHASE and seat_idx == 0:
+		_typed_phrase = ""
+		_solve_panel.visible = true
+	elif not _cold_gamble_typing:
+		_solve_panel.visible = false
+
+	if seat_idx != 0 and (phase == GameState.Phase.LETTER_PHASE or phase == GameState.Phase.WORD_SOLVE_PHASE or phase == GameState.Phase.TARGET_SELECT):
+		_run_ai_turn(seat_idx, phase)
+
+
+func _on_letter_guessed(_seat_idx: int, letter: String, correct: bool) -> void:
+	if tables.size() > 0 and tables[0].letter_board != null:
+		tables[0].letter_board.press_key_visual(letter)
+	GameSession.sfx.play_sfx("hit_ding" if correct else "miss_thud")
+	_sync_all_views()
+
+
+func _on_limb_changed(new_limbs: int, delta: int, _cause: int) -> void:
+	ragdoll.set_limb_count(new_limbs)
+	if delta > 0:
+		camera.add_trauma(0.42)
+		if new_limbs >= 6:
+			GameSession.sfx.play_sfx("pit_drop")
+	_sync_all_views()
+
+
+func _on_ability_used(res: Dictionary) -> void:
+	if res.get("item_id", "") == "brass_bell":
+		GameSession.sfx.play_sfx("bell_ding")
+	else:
+		GameSession.sfx.play_sfx("hit_ding", 0.85)
+	_sync_all_views()
+
+
+func _on_throwable_hit(res: Dictionary) -> void:
+	var item_id := String(res.get("item_id", "red_brick"))
+	GameSession.sfx.play_throwable_sfx(item_id)
+	var ttype := String(res.get("target_type", ""))
+	var tseat := int(res.get("target_seat", -1))
+	if ttype == "opponent" and tseat == 0:
+		camera.add_hit_flinch(10.0)
+		if item_id == "rotten_tomato":
+			_splat_rect.color = Color(0.78, 0.08, 0.06, 0.72)
+			_splat_timer = 2.6
+		elif item_id == "confetti_bomb":
+			_splat_rect.color = Color(0.95, 0.35, 0.85, 0.62)
+			_splat_timer = 2.2
+	elif ttype == "opponent" and ai_views.has(tseat):
+		ai_views[tseat].play_hit_flinch(item_id)
+	_sync_all_views()
+
+
+func _on_round_ended(summary: String, _loser: int, _solver: int) -> void:
+	_solve_panel.visible = false
+	_cold_gamble_typing = false
+	if controller.state.phase == GameState.Phase.MATCH_OVER:
+		return
+	_round_modal_label.text = summary
+	_round_next_btn.visible = true
+	_round_modal.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _on_match_ended(winner_seat: int, endless_round: int) -> void:
+	_solve_panel.visible = false
+	_cold_gamble_typing = false
+	var st := controller.state
+	if winner_seat == 0:
+		GameSession.sfx.play_sfx("win_fanfare")
+		_round_modal_label.text = "DUNGEON CHAMPION!\nYou survived and earned %d Rope Coins!" % st.match_coins_earned
+	elif st.mode == GameState.Mode.ENDLESS:
+		_round_modal_label.text = "ENDLESS RUN OVER!\nReached Wave %d | Best Streak: %d | Coins: +%d" % [
+			endless_round, st.best_streak_this_run, st.match_coins_earned
+		]
+	else:
+		_round_modal_label.text = "ELIMINATED!\nYou dropped into the pit. Coins earned: +%d" % st.match_coins_earned
+	_round_next_btn.visible = false
+	_round_modal.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _on_log_message(text: String) -> void:
+	_log_label.text = text
+
+
+func _on_next_round_pressed() -> void:
+	driver.start_next_round()
+
+
+func _process(delta: float) -> void:
+	if _paused:
+		return
+
+	driver.tick(delta)
+	_sync_timer_labels()
+	_flicker_torches(delta)
+	_update_hover_raycast()
+
+	# Periodically let an alive AI chuck a real-time prop!
+	if controller.state.phase == GameState.Phase.LETTER_PHASE:
+		_ai_throw_cooldown -= delta
+		if _ai_throw_cooldown <= 0.0:
+			_ai_throw_cooldown = _rng.randf_range(3.5, 6.5)
+			_maybe_ai_realtime_throw()
+
+	if _splat_timer > 0.0:
+		_splat_timer -= delta
+		_splat_rect.color.a = clampf(_splat_timer / 2.6, 0.0, 0.72)
+
+
+func _sync_timer_labels() -> void:
+	var st := controller.state
+	var human := st.get_seat(0)
+	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, st.correct_streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
+	var active := st.get_active_seat()
+	var t_rem := st.solve_timer if st.phase == GameState.Phase.WORD_SOLVE_PHASE else st.letter_timer
+	_status_label.text = "%s | Lives: %d | Coins: %d | Turn: %s (%.0fs)" % [
+		mode_tag, human.lives if human else 0, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
+	]
+	if _solve_panel.visible:
+		if _cold_gamble_typing:
+			_solve_timer_label.text = "COLD GAMBLE (+2 limbs if wrong!)"
+		else:
+			_solve_timer_label.text = "WHOLE-WORD SOLVE: %.1fs (Type A-Z / Space, Enter = Submit)" % st.solve_timer
+		_solve_input_label.text = _typed_phrase + "_"
+
+
+func _flicker_torches(_delta: float) -> void:
+	var t := Time.get_ticks_msec() * 0.006
+	for i in torch_lights.size():
+		torch_lights[i].light_energy = 2.4 + sin(t + i * 1.7) * 0.35 + cos(t * 2.3 + i) * 0.15
+
+
+func _update_hover_raycast() -> void:
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		_hover_label.text = ""
+		return
+	var hit := _raycast_center(12.0, 2 | 4 | 8)
+	if tables.size() > 0 and tables[0].letter_board != null:
+		tables[0].letter_board.set_hovered_key("")
+
+	if not _held_throwable.is_empty():
+		var name := String(ItemCatalog.get_item(_held_throwable).get("name", _held_throwable))
+		_hover_label.text = "[LMB] Throw %s  |  [RMB] Put Back" % name
+		return
+
+	if not _pending_ability_target.is_empty():
+		_hover_label.text = "Click a Rival across the table for %s" % ItemCatalog.get_item(_pending_ability_target).get("name", "")
+		return
+
+	if _pending_superglue:
+		_hover_label.text = "Click an unused key on your board to SUPERGLUE it"
+		return
+
+	if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == 0:
+		_hover_label.text = "WORD SOLVED! Click a Rival across the table to take 1 Life!"
+		return
+
+	if hit.is_empty():
+		_hover_label.text = ""
+		return
+
+	var col: Object = hit["collider"]
+	var itype := String(col.get_meta("interact_type", ""))
+	match itype:
+		"letter_key":
+			var l := String(col.get_meta("letter", ""))
+			if tables.size() > 0 and tables[0].letter_board != null:
+				tables[0].letter_board.set_hovered_key(l)
+			_hover_label.text = "[LMB] Press '%s'" % l
+		"ability_item":
+			var iid := String(col.get_meta("item_id", ""))
+			var info := ItemCatalog.get_item(iid)
+			_hover_label.text = "[LMB] Use %s — %s" % [info.get("name", iid), info.get("desc", "")]
+		"throwable_pickup":
+			var tid := String(col.get_meta("item_id", ""))
+			var tinfo := ItemCatalog.get_item(tid)
+			_hover_label.text = "[LMB] Grab %s" % tinfo.get("name", tid)
+		"cold_gamble":
+			_hover_label.text = "[LMB] Cold Gamble (Solve before first letter!)" if controller.state.can_cold_gamble() else "Cold Gamble (Locked after first letter)"
+		"rival_target":
+			var rseat := int(col.get_meta("seat_index", -1))
+			var rs := controller.state.get_seat(rseat)
+			_hover_label.text = rs.display_name if rs else ""
+		_:
+			_hover_label.text = ""
+
+
+func _raycast_center(max_dist: float, mask: int) -> Dictionary:
+	var space := get_world_3d().direct_space_state
+	var origin := camera.global_position
+	var forward := -camera.global_transform.basis.z
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * max_dist, mask)
+	return space.intersect_ray(q)
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE:
+			_toggle_pause()
+			return
+		if _paused or _round_modal.visible:
+			return
+		_handle_key_press(event)
+
+	if _paused or _round_modal.visible:
+		return
+
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		camera.apply_mouse_motion(event.relative)
+
+	if event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			if event.pressed and not _held_throwable.is_empty():
+				_drop_held_throwable()
+			else:
+				camera.is_zooming = event.pressed
+		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+				return
+			_handle_left_click()
+
+
+func _handle_key_press(ev: InputEventKey) -> void:
+	var st := controller.state
+	var typing_solve := _cold_gamble_typing or (st.phase == GameState.Phase.WORD_SOLVE_PHASE and st.turn_index == 0)
+
+	if typing_solve:
+		if ev.keycode == KEY_TAB:
+			_on_pass_or_cancel_solve()
+		elif ev.keycode == KEY_ENTER or ev.keycode == KEY_KP_ENTER:
+			if not _typed_phrase.strip_edges().is_empty():
+				var was_cg := _cold_gamble_typing
+				_cold_gamble_typing = false
+				_solve_panel.visible = false
+				driver.submit_command(GameCommands.guess_word(0, _typed_phrase, was_cg))
+		elif ev.keycode == KEY_BACKSPACE:
+			if _typed_phrase.length() > 0:
+				_typed_phrase = _typed_phrase.substr(0, _typed_phrase.length() - 1)
+		elif ev.keycode == KEY_SPACE:
+			_typed_phrase += " "
+		elif ev.keycode >= KEY_A and ev.keycode <= KEY_Z:
+			_typed_phrase += char(ev.keycode)
+		return
+
+	if ev.keycode == KEY_G and st.can_cold_gamble() and st.turn_index == 0:
+		_cold_gamble_typing = true
+		_typed_phrase = ""
+		_solve_panel.visible = true
+		return
+
+	if ev.keycode >= KEY_A and ev.keycode <= KEY_Z:
+		var letter := char(ev.keycode)
+		if st.phase == GameState.Phase.LETTER_PHASE and st.turn_index == 0:
+			GameSession.sfx.play_sfx("clack")
+			driver.submit_command(GameCommands.guess_letter(0, letter))
+
+
+func _handle_left_click() -> void:
+	if not _held_throwable.is_empty():
+		_throw_held_prop()
+		return
+
+	var hit := _raycast_center(12.0, 2 | 4 | 8)
+	if hit.is_empty():
+		return
+	var col: Object = hit["collider"]
+	var itype := String(col.get_meta("interact_type", ""))
+
+	if not _pending_ability_target.is_empty():
+		if itype == "rival_target":
+			var rseat := int(col.get_meta("seat_index", -1))
+			var item_id := _pending_ability_target
+			_pending_ability_target = ""
+			driver.submit_command(GameCommands.use_ability(0, item_id, rseat))
+		return
+
+	if _pending_superglue:
+		if itype == "letter_key":
+			var k := String(col.get_meta("letter", ""))
+			_pending_superglue = false
+			driver.submit_command(GameCommands.use_ability(0, "superglue", -1, k))
+		return
+
+	if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == 0:
+		if itype == "rival_target":
+			var rseat := int(col.get_meta("seat_index", -1))
+			driver.submit_command(GameCommands.pick_target(0, rseat))
+		return
+
+	match itype:
+		"letter_key":
+			var letter := String(col.get_meta("letter", ""))
+			GameSession.sfx.play_sfx("clack")
+			driver.submit_command(GameCommands.guess_letter(0, letter))
+		"cold_gamble":
+			if controller.state.can_cold_gamble() and controller.state.turn_index == 0:
+				_cold_gamble_typing = true
+				_typed_phrase = ""
+				_solve_panel.visible = true
+		"throwable_pickup":
+			var tid := String(col.get_meta("item_id", ""))
+			_pickup_throwable(tid)
+		"ability_item":
+			var iid := String(col.get_meta("item_id", ""))
+			_activate_ability_click(iid)
+
+
+func _activate_ability_click(item_id: String) -> void:
+	var info := ItemCatalog.get_item(item_id)
+	var ttype := int(info.get("target", ItemCatalog.TargetType.NONE))
+	if ttype == ItemCatalog.TargetType.OPPONENT:
+		if controller.state.get_alive_rivals(0).size() == 1:
+			var sole_rival := controller.state.get_alive_rivals(0)[0].seat_index
+			driver.submit_command(GameCommands.use_ability(0, item_id, sole_rival))
+		else:
+			_pending_ability_target = item_id
+	elif ttype == ItemCatalog.TargetType.KEY:
+		_pending_superglue = true
+	else:
+		driver.submit_command(GameCommands.use_ability(0, item_id))
+
+
+func _pickup_throwable(item_id: String) -> void:
+	_drop_held_throwable()
+	_held_throwable = item_id
+	var vis := PropMeshFactory.create_item_visual(item_id)
+	hand_mount.add_child(vis)
+
+
+func _drop_held_throwable() -> void:
+	_held_throwable = ""
+	for c in hand_mount.get_children():
+		c.queue_free()
+
+
+func _throw_held_prop() -> void:
+	var item_id := _held_throwable
+	_drop_held_throwable()
+	if not controller.consume_throwable(0, item_id):
+		return
+	_sync_all_views()
+
+	var origin := camera.global_position + (-camera.global_transform.basis.z * 0.45)
+	var dir := (-camera.global_transform.basis.z + Vector3(0, 0.08, 0)).normalized()
+	_spawn_thrown_projectile(item_id, 0, origin, dir * 16.5)
+
+
+func _spawn_thrown_projectile(item_id: String, attacker_seat: int, origin: Vector3, velocity: Vector3) -> void:
+	var prop := ThrowableProp.new()
+	prop.setup(item_id, attacker_seat)
+	prop.global_position = origin
+	add_child(prop)
+	prop.launch(velocity)
+	prop.impacted.connect(func(pid: String, aseat: int, ttype: String, tseat: int, hit_pos: Vector3, hit_body: Node):
+		if ttype == "ragdoll":
+			ragdoll.apply_hit_impulse(hit_pos, velocity.normalized() * 7.5, pid, hit_body)
+		driver.submit_command(GameCommands.throw_prop_hit(aseat, pid, ttype, tseat))
+	)
+
+
+func _on_pass_or_cancel_solve() -> void:
+	if _cold_gamble_typing:
+		_cold_gamble_typing = false
+		_solve_panel.visible = false
+	elif controller.state.phase == GameState.Phase.WORD_SOLVE_PHASE and controller.state.turn_index == 0:
+		driver.submit_command(GameCommands.pass_solve(0))
+
+
+func _toggle_pause() -> void:
+	_paused = not _paused
+	_pause_modal.visible = _paused
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if _paused else Input.MOUSE_MODE_CAPTURED
+
+
+# === AI TURN SEQUENCER & REAL-TIME THROWS ===
+
+func _run_ai_turn(seat_idx: int, phase: int) -> void:
+	if _ai_busy:
+		return
+	_ai_busy = true
+	var seat := controller.state.get_seat(seat_idx)
+	if seat == null or not seat.alive:
+		_ai_busy = false
+		return
+	var p := AIPersonalities.get_by_id(seat.personality_id)
+
+	if phase == GameState.Phase.TARGET_SELECT:
+		await get_tree().create_timer(1.1).timeout
+		if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == seat_idx:
+			var target := AIBrain.pick_rival_target(controller.state, seat_idx, p, _rng)
+			if ai_views.has(seat_idx):
+				ai_views[seat_idx].show_quip(AIPersonalities.pick_taunt(p, "solve", _rng))
+			driver.submit_command(GameCommands.pick_target(seat_idx, target))
+		_ai_busy = false
+		return
+
+	if phase == GameState.Phase.WORD_SOLVE_PHASE:
+		await get_tree().create_timer(1.15).timeout
+		if controller.state.phase == GameState.Phase.WORD_SOLVE_PHASE and controller.state.turn_index == seat_idx:
+			var guess := AIBrain.should_attempt_solve(controller.state, seat_idx, p, _rng)
+			if not guess.is_empty():
+				driver.submit_command(GameCommands.guess_word(seat_idx, guess, false))
+			else:
+				driver.submit_command(GameCommands.pass_solve(seat_idx))
+		_ai_busy = false
+		return
+
+	# LETTER_PHASE: 1) Optional item telegraph (~1.2s)
+	var item_choice := AIBrain.choose_ability_to_use(controller.state, seat_idx, p, _rng)
+	if not item_choice.is_empty():
+		if ai_views.has(seat_idx):
+			ai_views[seat_idx].show_telegraph_item(item_choice["item_id"])
+		await get_tree().create_timer(1.2).timeout
+		if ai_views.has(seat_idx):
+			ai_views[seat_idx].clear_telegraph_item()
+		if controller.state.phase == GameState.Phase.LETTER_PHASE and controller.state.turn_index == seat_idx:
+			driver.submit_command(GameCommands.use_ability(seat_idx, item_choice["item_id"], item_choice["target_seat"], item_choice["target_key"]))
+
+	# 2) Deliberation + letter guess
+	await get_tree().create_timer(_rng.randf_range(1.1, 1.8)).timeout
+	if controller.state.phase == GameState.Phase.LETTER_PHASE and controller.state.turn_index == seat_idx:
+		GameSession.sfx.play_sfx("ai_grunt", float(p.get("voice_pitch", 1.0)), -8.0)
+		var letter := AIBrain.choose_letter(controller.state, seat_idx, p, _rng)
+		if not letter.is_empty():
+			driver.submit_command(GameCommands.guess_letter(seat_idx, letter))
+	_ai_busy = false
+
+
+func _maybe_ai_realtime_throw() -> void:
+	var alive_ais: Array[GameState.PlayerSeat] = []
+	for s in controller.state.seats:
+		if not s.is_human and s.alive:
+			alive_ais.append(s)
+	if alive_ais.is_empty():
+		return
+	var thrower := alive_ais[_rng.randi_range(0, alive_ais.size() - 1)]
+	var p := AIPersonalities.get_by_id(thrower.personality_id)
+	if _rng.randf() > float(p.get("throw_frequency", 0.35)) * 0.55:
+		return
+
+	var item_id := "squeaky_hammer"
+	if not thrower.throwables.is_empty() and _rng.randf() < 0.65:
+		item_id = thrower.throwables[_rng.randi_range(0, thrower.throwables.size() - 1)]
+	if not controller.consume_throwable(thrower.seat_index, item_id):
+		return
+
+	var target_pos := Vector3(0, 2.3, 0) # Ragdoll or rival
+	if _rng.randf() < 0.72:
+		var t_seat := AIBrain.pick_rival_target(controller.state, thrower.seat_index, p, _rng)
+		if t_seat == 0:
+			target_pos = camera.global_position
+		elif t_seat != -1:
+			target_pos = SEAT_POSITIONS[t_seat] + Vector3(0, 1.42, 0)
+
+	var origin: Vector3 = SEAT_POSITIONS[thrower.seat_index] + Vector3(0, 1.45, 0) + (target_pos - SEAT_POSITIONS[thrower.seat_index]).normalized() * 0.55
+	var dir: Vector3 = (target_pos - origin).normalized() + Vector3(0, 0.14, 0)
+	if ai_views.has(thrower.seat_index):
+		ai_views[thrower.seat_index].show_quip(AIPersonalities.pick_taunt(p, "throw", _rng), 1.8)
+	_spawn_thrown_projectile(item_id, thrower.seat_index, origin, dir.normalized() * 14.5)
+	_sync_all_views()
