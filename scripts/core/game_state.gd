@@ -33,6 +33,10 @@ class PlayerSeat extends RefCounted:
 	var exposed_turns: int = 0
 	var throw_coins_this_round: int = 0
 	var last_attacker_seat: int = -1
+	var correct_streak: int = 0
+	var best_streak_this_run: int = 0
+	var match_coins_earned: int = 0
+	var scanned_vowels: int = -1
 
 	func reset_round_status() -> void:
 		inked_turns = 0
@@ -43,6 +47,7 @@ class PlayerSeat extends RefCounted:
 		item_phase_cancelled = false
 		exposed_turns = 0
 		throw_coins_this_round = 0
+		scanned_vowels = -1
 
 
 var mode: int = Mode.STANDARD
@@ -68,9 +73,6 @@ var clue_revealed: bool = false
 var letter_timer: float = LETTER_TURN_SECONDS
 var solve_timer: float = SOLVE_TURN_SECONDS
 
-var correct_streak: int = 0
-var best_streak_this_run: int = 0
-var match_coins_earned: int = 0
 var winner_seat: int = -1
 var last_round_summary: String = ""
 
@@ -97,6 +99,22 @@ func get_alive_count() -> int:
 	var c := 0
 	for s in seats:
 		if s.alive:
+			c += 1
+	return c
+
+
+func get_human_seats() -> Array[PlayerSeat]:
+	var out: Array[PlayerSeat] = []
+	for s in seats:
+		if s.is_human:
+			out.append(s)
+	return out
+
+
+func get_alive_human_count() -> int:
+	var c := 0
+	for s in seats:
+		if s.is_human and s.alive:
 			c += 1
 	return c
 

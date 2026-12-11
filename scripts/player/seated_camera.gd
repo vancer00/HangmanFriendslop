@@ -10,6 +10,7 @@ extends Camera3D
 @export var max_yaw_deg: float = 115.0
 @export var min_pitch_deg: float = -60.0
 @export var max_pitch_deg: float = 68.0
+@export var base_yaw_deg: float = 0.0
 
 var yaw: float = 0.0
 var pitch: float = -18.0
@@ -23,7 +24,7 @@ var _rng := RandomNumberGenerator.new()
 func _ready() -> void:
 	_rng.randomize()
 	fov = base_fov
-	rotation = Vector3(deg_to_rad(pitch), deg_to_rad(yaw), 0.0)
+	rotation = Vector3(deg_to_rad(pitch), deg_to_rad(base_yaw_deg + yaw), 0.0)
 
 
 func apply_mouse_motion(rel: Vector2) -> void:
@@ -56,6 +57,6 @@ func _process(delta: float) -> void:
 
 	rotation = Vector3(
 		deg_to_rad(clampf(pitch + flinch_offset.x + sx, -75.0, 78.0)),
-		deg_to_rad(yaw + flinch_offset.y + sy),
+		deg_to_rad(base_yaw_deg + yaw + flinch_offset.y + sy),
 		deg_to_rad(sr)
 	)

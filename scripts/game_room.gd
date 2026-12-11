@@ -14,7 +14,9 @@ const SEAT_ROT_Y := [0.0, -90.0, 180.0, 90.0]
 
 var driver: LocalMatchDriver
 var controller: MatchController
+var local_seat_index: int = 0
 var camera: SeatedCamera
+var local_hitbox: StaticBody3D
 var hand_mount: Node3D
 var ragdoll: StickRagdoll
 var tables: Array[PlayerTable3D] = []
@@ -65,6 +67,8 @@ func _ready() -> void:
 	_connect_controller_signals()
 
 	driver.start_match(GameSession.launch_mode, GameSession.launch_ai_count, GameSession.launch_starting_lives)
+	local_seat_index = driver.get_local_seat_index()
+	_align_camera_and_hitbox_to_local_seat()
 	GameSession.sfx.start_music(float(GameSession.save_manager.settings.get("music_volume", 0.6)))
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -203,7 +207,6 @@ func _build_ragdoll_and_marquee() -> void:
 
 func _build_human_camera_and_hitbox() -> void:
 	camera = SeatedCamera.new()
-	camera.position = Vector3(0.0, 1.48, 3.84)
 	camera.sensitivity = float(GameSession.save_manager.settings.get("mouse_sensitivity", 0.0025))
 	camera.base_fov = float(GameSession.save_manager.settings.get("fov", 72.0))
 	add_child(camera)
@@ -212,17 +215,36 @@ func _build_human_camera_and_hitbox() -> void:
 	hand_mount.position = Vector3(0.28, -0.22, -0.45)
 	camera.add_child(hand_mount)
 
-	# Human hitbox on Layer 8 so AIs can hit you with thrown props!
-	var hb := StaticBody3D.new()
-	hb.position = Vector3(0.0, 1.40, 3.84)
-	hb.collision_layer = 8
-	hb.set_meta("target_type", "human_player")
+	# Local player hitbox on Layer 8 so rivals can hit you with thrown props!
+	local_hitbox = StaticBody3D.new()
+	local_hitbox.collision_layer = 8
+	local_hitbox.set_meta("target_type", "local_player")
+	local_hitbox.set_meta("seat_index", local_seat_index)
 	var col := CollisionShape3D.new()
 	var sp := SphereShape3D.new()
 	sp.radius = 0.38
 	col.shape = sp
-	hb.add_child(col)
-	add_child(hb)
+	local_hitbox.add_child(col)
+	add_child(local_hitbox)
+	_align_camera_and_hitbox_to_local_seat()
+
+
+func _align_camera_and_hitbox_to_local_seat() -> void:
+	var idx := clampi(local_seat_index, 0, SEAT_POSITIONS.size() - 1)
+	var seat_pos: Vector3 = SEAT_POSITIONS[idx]
+	var rot_rad := deg_to_rad(SEAT_ROT_Y[idx])
+	if camera != null:
+		camera.position = seat_pos + Vector3(0.0, 1.48, 0.74).rotated(Vector3.UP, rot_rad)
+		camera.base_yaw_deg = SEAT_ROT_Y[idx]
+	if local_hitbox != null:
+		local_hitbox.position = seat_pos + Vector3(0.0, 1.40, 0.74).rotated(Vector3.UP, rot_rad)
+		local_hitbox.set_meta("seat_index", local_seat_index)
+
+
+func _get_local_table() -> PlayerTable3D:
+	if local_seat_index >= 0 and local_seat_index < tables.size():
+		return tables[local_seat_index]
+	return null
 
 
 func _build_hud() -> void:
@@ -412,7 +434,7 @@ func _rebuild_tables_and_ais() -> void:
 		var idx := seat.seat_index
 		var tbl := PlayerTable3D.new()
 		tbl.seat_index = idx
-		tbl.is_human_seat = seat.is_human
+		tbl.is_local_seat = (idx == local_seat_index)
 		tbl.position = SEAT_POSITIONS[idx]
 		tbl.rotation_degrees.y = SEAT_ROT_Y[idx]
 		add_child(tbl)
@@ -439,12 +461,13 @@ func _sync_all_views() -> void:
 		marquee_label.text = "%s\n[%s] • Limbs: %d/6" % [st.get_masked_display(), st.category, st.limbs]
 	GameSession.sfx.set_tension_limbs(st.limbs)
 
-	var human := st.get_seat(0)
-	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, st.correct_streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
+	var local_seat := st.get_seat(local_seat_index)
+	var streak := local_seat.correct_streak if local_seat else 0
+	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
 	var active := st.get_active_seat()
 	var t_rem := st.solve_timer if st.phase == GameState.Phase.WORD_SOLVE_PHASE else st.letter_timer
 	_status_label.text = "%s | Lives: %d | Coins: %d | Turn: %s (%.0fs)" % [
-		mode_tag, human.lives, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
+		mode_tag, local_seat.lives if local_seat else 0, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
 	]
 
 
@@ -466,19 +489,21 @@ func _on_turn_changed(seat_idx: int, phase: int) -> void:
 	for k in ai_views.keys():
 		ai_views[k].set_look_target(SEAT_POSITIONS[seat_idx] + Vector3(0, 1.4, 0))
 
-	if phase == GameState.Phase.WORD_SOLVE_PHASE and seat_idx == 0:
+	if phase == GameState.Phase.WORD_SOLVE_PHASE and seat_idx == local_seat_index:
 		_typed_phrase = ""
 		_solve_panel.visible = true
 	elif not _cold_gamble_typing:
 		_solve_panel.visible = false
 
-	if seat_idx != 0 and (phase == GameState.Phase.LETTER_PHASE or phase == GameState.Phase.WORD_SOLVE_PHASE or phase == GameState.Phase.TARGET_SELECT):
+	var active_seat := controller.state.get_seat(seat_idx)
+	if active_seat != null and not active_seat.is_human and (phase == GameState.Phase.LETTER_PHASE or phase == GameState.Phase.WORD_SOLVE_PHASE or phase == GameState.Phase.TARGET_SELECT):
 		_run_ai_turn(seat_idx, phase)
 
 
 func _on_letter_guessed(_seat_idx: int, letter: String, correct: bool) -> void:
-	if tables.size() > 0 and tables[0].letter_board != null:
-		tables[0].letter_board.press_key_visual(letter)
+	var local_tbl := _get_local_table()
+	if local_tbl != null and local_tbl.letter_board != null:
+		local_tbl.letter_board.press_key_visual(letter)
 	GameSession.sfx.play_sfx("hit_ding" if correct else "miss_thud")
 	_sync_all_views()
 
@@ -505,7 +530,7 @@ func _on_throwable_hit(res: Dictionary) -> void:
 	GameSession.sfx.play_throwable_sfx(item_id)
 	var ttype := String(res.get("target_type", ""))
 	var tseat := int(res.get("target_seat", -1))
-	if ttype == "opponent" and tseat == 0:
+	if ttype == "opponent" and tseat == local_seat_index:
 		camera.add_hit_flinch(10.0)
 		if item_id == "rotten_tomato":
 			_splat_rect.color = Color(0.78, 0.08, 0.06, 0.72)
@@ -533,15 +558,18 @@ func _on_match_ended(winner_seat: int, endless_round: int) -> void:
 	_solve_panel.visible = false
 	_cold_gamble_typing = false
 	var st := controller.state
-	if winner_seat == 0:
+	var local_seat := st.get_seat(local_seat_index)
+	var earned := local_seat.match_coins_earned if local_seat else 0
+	var best_streak := local_seat.best_streak_this_run if local_seat else 0
+	if winner_seat == local_seat_index:
 		GameSession.sfx.play_sfx("win_fanfare")
-		_round_modal_label.text = "DUNGEON CHAMPION!\nYou survived and earned %d Rope Coins!" % st.match_coins_earned
+		_round_modal_label.text = "DUNGEON CHAMPION!\nYou survived and earned %d Rope Coins!" % earned
 	elif st.mode == GameState.Mode.ENDLESS:
 		_round_modal_label.text = "ENDLESS RUN OVER!\nReached Wave %d | Best Streak: %d | Coins: +%d" % [
-			endless_round, st.best_streak_this_run, st.match_coins_earned
+			endless_round, best_streak, earned
 		]
 	else:
-		_round_modal_label.text = "ELIMINATED!\nYou dropped into the pit. Coins earned: +%d" % st.match_coins_earned
+		_round_modal_label.text = "ELIMINATED!\nYou dropped into the pit. Coins earned: +%d" % earned
 	_round_next_btn.visible = false
 	_round_modal.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -578,12 +606,13 @@ func _process(delta: float) -> void:
 
 func _sync_timer_labels() -> void:
 	var st := controller.state
-	var human := st.get_seat(0)
-	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, st.correct_streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
+	var local_seat := st.get_seat(local_seat_index)
+	var streak := local_seat.correct_streak if local_seat else 0
+	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
 	var active := st.get_active_seat()
 	var t_rem := st.solve_timer if st.phase == GameState.Phase.WORD_SOLVE_PHASE else st.letter_timer
 	_status_label.text = "%s | Lives: %d | Coins: %d | Turn: %s (%.0fs)" % [
-		mode_tag, human.lives if human else 0, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
+		mode_tag, local_seat.lives if local_seat else 0, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
 	]
 	if _solve_panel.visible:
 		if _cold_gamble_typing:
@@ -604,8 +633,9 @@ func _update_hover_raycast() -> void:
 		_hover_label.text = ""
 		return
 	var hit := _raycast_center(12.0, 2 | 4 | 8)
-	if tables.size() > 0 and tables[0].letter_board != null:
-		tables[0].letter_board.set_hovered_key("")
+	var local_tbl := _get_local_table()
+	if local_tbl != null and local_tbl.letter_board != null:
+		local_tbl.letter_board.set_hovered_key("")
 
 	if not _held_throwable.is_empty():
 		var name := String(ItemCatalog.get_item(_held_throwable).get("name", _held_throwable))
@@ -620,7 +650,7 @@ func _update_hover_raycast() -> void:
 		_hover_label.text = "Click an unused key on your board to SUPERGLUE it"
 		return
 
-	if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == 0:
+	if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == local_seat_index:
 		_hover_label.text = "WORD SOLVED! Click a Rival across the table to take 1 Life!"
 		return
 
@@ -633,8 +663,8 @@ func _update_hover_raycast() -> void:
 	match itype:
 		"letter_key":
 			var l := String(col.get_meta("letter", ""))
-			if tables.size() > 0 and tables[0].letter_board != null:
-				tables[0].letter_board.set_hovered_key(l)
+			if local_tbl != null and local_tbl.letter_board != null:
+				local_tbl.letter_board.set_hovered_key(l)
 			_hover_label.text = "[LMB] Press '%s'" % l
 		"ability_item":
 			var iid := String(col.get_meta("item_id", ""))
@@ -692,7 +722,7 @@ func _input(event: InputEvent) -> void:
 
 func _handle_key_press(ev: InputEventKey) -> void:
 	var st := controller.state
-	var typing_solve := _cold_gamble_typing or (st.phase == GameState.Phase.WORD_SOLVE_PHASE and st.turn_index == 0)
+	var typing_solve := _cold_gamble_typing or (st.phase == GameState.Phase.WORD_SOLVE_PHASE and st.turn_index == local_seat_index)
 
 	if typing_solve:
 		if ev.keycode == KEY_TAB:
@@ -702,7 +732,7 @@ func _handle_key_press(ev: InputEventKey) -> void:
 				var was_cg := _cold_gamble_typing
 				_cold_gamble_typing = false
 				_solve_panel.visible = false
-				driver.submit_command(GameCommands.guess_word(0, _typed_phrase, was_cg))
+				driver.submit_command(GameCommands.guess_word(local_seat_index, _typed_phrase, was_cg))
 		elif ev.keycode == KEY_BACKSPACE:
 			if _typed_phrase.length() > 0:
 				_typed_phrase = _typed_phrase.substr(0, _typed_phrase.length() - 1)
@@ -712,7 +742,7 @@ func _handle_key_press(ev: InputEventKey) -> void:
 			_typed_phrase += char(ev.keycode)
 		return
 
-	if ev.keycode == KEY_G and st.can_cold_gamble() and st.turn_index == 0:
+	if ev.keycode == KEY_G and st.can_cold_gamble() and st.turn_index == local_seat_index:
 		_cold_gamble_typing = true
 		_typed_phrase = ""
 		_solve_panel.visible = true
@@ -720,9 +750,9 @@ func _handle_key_press(ev: InputEventKey) -> void:
 
 	if ev.keycode >= KEY_A and ev.keycode <= KEY_Z:
 		var letter := char(ev.keycode)
-		if st.phase == GameState.Phase.LETTER_PHASE and st.turn_index == 0:
+		if st.phase == GameState.Phase.LETTER_PHASE and st.turn_index == local_seat_index:
 			GameSession.sfx.play_sfx("clack")
-			driver.submit_command(GameCommands.guess_letter(0, letter))
+			driver.submit_command(GameCommands.guess_letter(local_seat_index, letter))
 
 
 func _handle_left_click() -> void:
@@ -741,29 +771,29 @@ func _handle_left_click() -> void:
 			var rseat := int(col.get_meta("seat_index", -1))
 			var item_id := _pending_ability_target
 			_pending_ability_target = ""
-			driver.submit_command(GameCommands.use_ability(0, item_id, rseat))
+			driver.submit_command(GameCommands.use_ability(local_seat_index, item_id, rseat))
 		return
 
 	if _pending_superglue:
 		if itype == "letter_key":
 			var k := String(col.get_meta("letter", ""))
 			_pending_superglue = false
-			driver.submit_command(GameCommands.use_ability(0, "superglue", -1, k))
+			driver.submit_command(GameCommands.use_ability(local_seat_index, "superglue", -1, k))
 		return
 
-	if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == 0:
+	if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == local_seat_index:
 		if itype == "rival_target":
 			var rseat := int(col.get_meta("seat_index", -1))
-			driver.submit_command(GameCommands.pick_target(0, rseat))
+			driver.submit_command(GameCommands.pick_target(local_seat_index, rseat))
 		return
 
 	match itype:
 		"letter_key":
 			var letter := String(col.get_meta("letter", ""))
 			GameSession.sfx.play_sfx("clack")
-			driver.submit_command(GameCommands.guess_letter(0, letter))
+			driver.submit_command(GameCommands.guess_letter(local_seat_index, letter))
 		"cold_gamble":
-			if controller.state.can_cold_gamble() and controller.state.turn_index == 0:
+			if controller.state.can_cold_gamble() and controller.state.turn_index == local_seat_index:
 				_cold_gamble_typing = true
 				_typed_phrase = ""
 				_solve_panel.visible = true
@@ -779,15 +809,15 @@ func _activate_ability_click(item_id: String) -> void:
 	var info := ItemCatalog.get_item(item_id)
 	var ttype := int(info.get("target", ItemCatalog.TargetType.NONE))
 	if ttype == ItemCatalog.TargetType.OPPONENT:
-		if controller.state.get_alive_rivals(0).size() == 1:
-			var sole_rival := controller.state.get_alive_rivals(0)[0].seat_index
-			driver.submit_command(GameCommands.use_ability(0, item_id, sole_rival))
+		if controller.state.get_alive_rivals(local_seat_index).size() == 1:
+			var sole_rival := controller.state.get_alive_rivals(local_seat_index)[0].seat_index
+			driver.submit_command(GameCommands.use_ability(local_seat_index, item_id, sole_rival))
 		else:
 			_pending_ability_target = item_id
 	elif ttype == ItemCatalog.TargetType.KEY:
 		_pending_superglue = true
 	else:
-		driver.submit_command(GameCommands.use_ability(0, item_id))
+		driver.submit_command(GameCommands.use_ability(local_seat_index, item_id))
 
 
 func _pickup_throwable(item_id: String) -> void:
@@ -806,13 +836,13 @@ func _drop_held_throwable() -> void:
 func _throw_held_prop() -> void:
 	var item_id := _held_throwable
 	_drop_held_throwable()
-	if not controller.consume_throwable(0, item_id):
+	if not controller.consume_throwable(local_seat_index, item_id):
 		return
 	_sync_all_views()
 
 	var origin := camera.global_position + (-camera.global_transform.basis.z * 0.45)
 	var dir := (-camera.global_transform.basis.z + Vector3(0, 0.08, 0)).normalized()
-	_spawn_thrown_projectile(item_id, 0, origin, dir * 16.5)
+	_spawn_thrown_projectile(item_id, local_seat_index, origin, dir * 16.5)
 
 
 func _spawn_thrown_projectile(item_id: String, attacker_seat: int, origin: Vector3, velocity: Vector3) -> void:
@@ -832,8 +862,8 @@ func _on_pass_or_cancel_solve() -> void:
 	if _cold_gamble_typing:
 		_cold_gamble_typing = false
 		_solve_panel.visible = false
-	elif controller.state.phase == GameState.Phase.WORD_SOLVE_PHASE and controller.state.turn_index == 0:
-		driver.submit_command(GameCommands.pass_solve(0))
+	elif controller.state.phase == GameState.Phase.WORD_SOLVE_PHASE and controller.state.turn_index == local_seat_index:
+		driver.submit_command(GameCommands.pass_solve(local_seat_index))
 
 
 func _toggle_pause() -> void:
@@ -917,7 +947,7 @@ func _maybe_ai_realtime_throw() -> void:
 	var target_pos := Vector3(0, 2.3, 0) # Ragdoll or rival
 	if _rng.randf() < 0.72:
 		var t_seat := AIBrain.pick_rival_target(controller.state, thrower.seat_index, p, _rng)
-		if t_seat == 0:
+		if t_seat == local_seat_index:
 			target_pos = camera.global_position
 		elif t_seat != -1:
 			target_pos = SEAT_POSITIONS[t_seat] + Vector3(0, 1.42, 0)
