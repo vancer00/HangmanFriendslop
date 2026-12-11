@@ -11,6 +11,7 @@ const SEAT_POSITIONS := [
 	Vector3(3.1, 0.0, 0.0),   # Seat 3: East
 ]
 const SEAT_ROT_Y := [0.0, -90.0, 180.0, 90.0]
+const HAND_REST_POS := Vector3(0.28, -0.22, -0.45)
 
 var driver: LocalMatchDriver
 var controller: MatchController
@@ -18,6 +19,8 @@ var local_seat_index: int = 0
 var camera: SeatedCamera
 var local_hitbox: StaticBody3D
 var hand_mount: Node3D
+var _hand_pickup_anim: float = 0.0
+var _hand_throw_anim: float = 0.0
 var ragdoll: StickRagdoll
 var tables: Array[PlayerTable3D] = []
 var ai_views: Dictionary = {} # seat_idx -> AIOpponentView
@@ -40,8 +43,9 @@ var _rng := RandomNumberGenerator.new()
 
 # UI References
 var _retro_rect: ColorRect
-var _splat_rect: ColorRect
-var _splat_timer: float = 0.0
+var _splat_layer: Control
+var _active_splats: Array[Dictionary] = []
+var _crosshair: ColorRect
 var _hover_label: Label
 var _status_label: Label
 var _log_label: Label
@@ -212,7 +216,7 @@ func _build_human_camera_and_hitbox() -> void:
 	add_child(camera)
 
 	hand_mount = Node3D.new()
-	hand_mount.position = Vector3(0.28, -0.22, -0.45)
+	hand_mount.position = HAND_REST_POS
 	camera.add_child(hand_mount)
 
 	# Local player hitbox on Layer 8 so rivals can hit you with thrown props!
@@ -261,25 +265,24 @@ func _build_hud() -> void:
 	_retro_rect.material = sh_mat
 	canvas.add_child(_retro_rect)
 
-	# Tomato/Confetti Screen Splat Overlay
-	_splat_rect = ColorRect.new()
-	_splat_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_splat_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_splat_rect.color = Color(0.8, 0.1, 0.08, 0.0)
-	canvas.add_child(_splat_rect)
+	# Diegetic Screen Splat & Confetti Overlay Layer
+	_splat_layer = Control.new()
+	_splat_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_splat_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas.add_child(_splat_layer)
 
-	# Center Crosshair Dot
-	var cross := ColorRect.new()
-	cross.size = Vector2(6, 6)
-	cross.position = Vector2(637, 357)
-	cross.set_anchors_preset(Control.PRESET_CENTER)
-	cross.offset_left = -3
-	cross.offset_top = -3
-	cross.offset_right = 3
-	cross.offset_bottom = 3
-	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cross.color = Color(1.0, 0.95, 0.8, 0.85)
-	canvas.add_child(cross)
+	# Center Crosshair Dot (scales & tints dynamically over valid targets)
+	_crosshair = ColorRect.new()
+	_crosshair.size = Vector2(6, 6)
+	_crosshair.pivot_offset = Vector2(3, 3)
+	_crosshair.set_anchors_preset(Control.PRESET_CENTER)
+	_crosshair.offset_left = -3
+	_crosshair.offset_top = -3
+	_crosshair.offset_right = 3
+	_crosshair.offset_bottom = 3
+	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crosshair.color = Color(1.0, 0.95, 0.8, 0.85)
+	canvas.add_child(_crosshair)
 
 	# Contextual Hover Prompt
 	_hover_label = Label.new()
@@ -483,6 +486,7 @@ func _on_round_started(_r: int) -> void:
 	_pending_ability_target = ""
 	_pending_superglue = false
 	_drop_held_throwable()
+	_clear_screen_splats()
 	_rebuild_tables_and_ais()
 	ragdoll.set_limb_count(0)
 	_sync_all_views()
@@ -536,19 +540,38 @@ func _on_ability_used(res: Dictionary) -> void:
 
 func _on_throwable_hit(res: Dictionary) -> void:
 	var item_id := String(res.get("item_id", "red_brick"))
+	var heavy := item_id in ["red_brick", "cinderblock", "frying_pan"]
 	GameSession.sfx.play_throwable_sfx(item_id)
 	var ttype := String(res.get("target_type", ""))
 	var tseat := int(res.get("target_seat", -1))
+	var aseat := int(res.get("attacker_seat", -1))
+
 	if ttype == "opponent" and tseat == local_seat_index:
-		camera.add_hit_flinch(10.0)
+		camera.add_hit_flinch(14.0 if heavy else 9.0)
 		if item_id == "rotten_tomato":
-			_splat_rect.color = Color(0.78, 0.08, 0.06, 0.72)
-			_splat_timer = 2.6
+			_spawn_tomato_screen_splat()
 		elif item_id == "confetti_bomb":
-			_splat_rect.color = Color(0.95, 0.35, 0.85, 0.62)
-			_splat_timer = 2.2
+			_spawn_confetti_screen_burst()
 	elif ttype == "opponent" and ai_views.has(tseat):
 		ai_views[tseat].play_hit_flinch(item_id)
+		if aseat == local_seat_index:
+			camera.add_trauma(0.32 if heavy else 0.14)
+		if res.has("knocked_item"):
+			_spawn_knocked_item_arc(tseat, String(res["knocked_item"]))
+	elif ttype == "ragdoll" and aseat == local_seat_index:
+		camera.add_trauma(0.24 if heavy else 0.1)
+
+	# Rubber Chicken AoE: flinch every alive rival & spawn shockwave ring
+	if bool(res.get("aoe", false)):
+		for seat_id in ai_views.keys():
+			if seat_id != aseat and seat_id != tseat:
+				var s := controller.state.get_seat(seat_id)
+				if s != null and s.alive:
+					ai_views[seat_id].play_hit_flinch("rubber_chicken", false)
+		if aseat != local_seat_index and tseat != local_seat_index:
+			camera.add_hit_flinch(6.0)
+		_spawn_aoe_shockwave(Vector3(0.0, 1.35, 0.0))
+
 	_sync_all_views()
 
 
@@ -599,6 +622,8 @@ func _process(delta: float) -> void:
 	driver.tick(delta)
 	_sync_timer_labels()
 	_flicker_torches(delta)
+	_update_hand_animation(delta)
+	_update_screen_splats(delta)
 	_update_hover_raycast()
 
 	# Periodically let an alive AI chuck a real-time prop!
@@ -607,10 +632,6 @@ func _process(delta: float) -> void:
 		if _ai_throw_cooldown <= 0.0:
 			_ai_throw_cooldown = _rng.randf_range(3.5, 6.5)
 			_maybe_ai_realtime_throw()
-
-	if _splat_timer > 0.0:
-		_splat_timer -= delta
-		_splat_rect.color.a = clampf(_splat_timer / 2.6, 0.0, 0.72)
 
 
 func _sync_timer_labels() -> void:
@@ -647,6 +668,7 @@ func _flicker_torches(_delta: float) -> void:
 func _update_hover_raycast() -> void:
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		_hover_label.text = ""
+		_set_crosshair_state("idle")
 		return
 	var hit := _raycast_center(12.0, 2 | 4 | 8)
 	var local_tbl := _get_local_table()
@@ -655,27 +677,39 @@ func _update_hover_raycast() -> void:
 
 	if not _held_throwable.is_empty():
 		var name := String(ItemCatalog.get_item(_held_throwable).get("name", _held_throwable))
+		var aim_target := false
+		if not hit.is_empty():
+			var hcol: Object = hit["collider"]
+			var htt := String(hcol.get_meta("target_type", ""))
+			if htt == "ragdoll" or (htt == "opponent" and int(hcol.get_meta("seat_index", -1)) != local_seat_index):
+				aim_target = true
+		_set_crosshair_state("target" if aim_target else "holding")
 		_hover_label.text = "[LMB] Throw %s  |  [RMB] Put Back" % name
 		return
 
 	if not _pending_ability_target.is_empty():
+		_set_crosshair_state("interact")
 		_hover_label.text = "Click a Rival across the table for %s" % ItemCatalog.get_item(_pending_ability_target).get("name", "")
 		return
 
 	if _pending_superglue:
+		_set_crosshair_state("interact")
 		_hover_label.text = "Click an unused key on your board to SUPERGLUE it"
 		return
 
 	if controller.state.phase == GameState.Phase.TARGET_SELECT and controller.state.pending_solver_seat == local_seat_index:
+		_set_crosshair_state("target")
 		_hover_label.text = "WORD SOLVED! Click a Rival across the table to take 1 Life!"
 		return
 
 	if hit.is_empty():
 		_hover_label.text = ""
+		_set_crosshair_state("idle")
 		return
 
 	var col: Object = hit["collider"]
 	var itype := String(col.get_meta("interact_type", ""))
+	_set_crosshair_state("interact" if not itype.is_empty() else "idle")
 	match itype:
 		"letter_key":
 			var l := String(col.get_meta("letter", ""))
@@ -871,6 +905,8 @@ func _activate_ability_click(item_id: String) -> void:
 func _pickup_throwable(item_id: String) -> void:
 	_drop_held_throwable()
 	_held_throwable = item_id
+	_hand_pickup_anim = 1.0
+	_hand_throw_anim = 0.0
 	var vis := PropMeshFactory.create_item_visual(item_id)
 	hand_mount.add_child(vis)
 
@@ -886,6 +922,8 @@ func _throw_held_prop() -> void:
 	_drop_held_throwable()
 	if not controller.consume_throwable(local_seat_index, item_id):
 		return
+	_hand_throw_anim = 1.0
+	camera.add_trauma(0.12)
 	_sync_all_views()
 
 	var origin := camera.global_position + (-camera.global_transform.basis.z * 0.45)
@@ -900,10 +938,217 @@ func _spawn_thrown_projectile(item_id: String, attacker_seat: int, origin: Vecto
 	add_child(prop)
 	prop.launch(velocity)
 	prop.impacted.connect(func(pid: String, aseat: int, ttype: String, tseat: int, hit_pos: Vector3, hit_body: Node):
+		_spawn_impact_burst(hit_pos, pid)
 		if ttype == "ragdoll":
 			ragdoll.apply_hit_impulse(hit_pos, velocity.normalized() * 7.5, pid, hit_body)
 		driver.submit_command(GameCommands.throw_prop_hit(aseat, pid, ttype, tseat))
 	)
+
+
+func _set_crosshair_state(mode: String) -> void:
+	if _crosshair == null:
+		return
+	match mode:
+		"target":
+			_crosshair.color = Color(1.0, 0.38, 0.24, 0.96)
+			_crosshair.scale = Vector2(1.55, 1.55)
+		"holding":
+			_crosshair.color = Color(1.0, 0.85, 0.45, 0.92)
+			_crosshair.scale = Vector2(1.25, 1.25)
+		"interact":
+			_crosshair.color = Color(1.0, 0.94, 0.6, 0.95)
+			_crosshair.scale = Vector2(1.2, 1.2)
+		_:
+			_crosshair.color = Color(1.0, 0.95, 0.8, 0.82)
+			_crosshair.scale = Vector2(1.0, 1.0)
+
+
+func _update_hand_animation(delta: float) -> void:
+	if hand_mount == null:
+		return
+	_hand_pickup_anim = maxf(0.0, _hand_pickup_anim - delta * 5.2)
+	_hand_throw_anim = maxf(0.0, _hand_throw_anim - delta * 6.5)
+	var t := Time.get_ticks_msec() * 0.004
+	var bob := Vector3(sin(t) * 0.008, cos(t * 2.0) * 0.008, 0.0) if not _held_throwable.is_empty() else Vector3.ZERO
+	var pickup_off := Vector3(0.06, -0.18, 0.14) * (_hand_pickup_anim * _hand_pickup_anim)
+	var throw_off := Vector3(-0.04, 0.05, -0.22) * sin(_hand_throw_anim * PI)
+	hand_mount.position = HAND_REST_POS + bob + pickup_off + throw_off
+	hand_mount.rotation_degrees = Vector3(
+		-28.0 * _hand_pickup_anim + 24.0 * sin(_hand_throw_anim * PI),
+		12.0 * _hand_pickup_anim,
+		-15.0 * sin(_hand_throw_anim * PI)
+	)
+
+
+func _spawn_tomato_screen_splat() -> void:
+	if _splat_layer == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	var tex := DungeonTextures.get_splat_texture(Color(0.78, 0.08, 0.05, 1.0))
+	# Place 5 textured dripping blobs around perimeter/mid-edges, preserving a readable center gap
+	var anchors := [
+		Vector2(0.18, 0.24),
+		Vector2(0.78, 0.22),
+		Vector2(0.24, 0.72),
+		Vector2(0.74, 0.68),
+		Vector2(0.50, 0.18),
+	]
+	for a in anchors:
+		var tr := TextureRect.new()
+		tr.texture = tex
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sz := _rng.randf_range(170.0, 260.0)
+		tr.size = Vector2(sz, sz)
+		tr.pivot_offset = tr.size * 0.5
+		tr.rotation = _rng.randf_range(-0.6, 0.6)
+		tr.position = Vector2(a.x * vp.x, a.y * vp.y) - tr.size * 0.5 + Vector2(_rng.randf_range(-40, 40), _rng.randf_range(-30, 30))
+		tr.modulate = Color(1.0, 1.0, 1.0, 0.88)
+		_splat_layer.add_child(tr)
+		_active_splats.append({
+			"node": tr,
+			"life": 3.5,
+			"max_life": 3.5,
+			"vel": Vector2(0.0, _rng.randf_range(18.0, 34.0)),
+			"spin": 0.0,
+			"kind": "tomato",
+		})
+
+
+func _spawn_confetti_screen_burst() -> void:
+	if _splat_layer == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	var palette := [
+		Color(0.98, 0.28, 0.62),
+		Color(0.25, 0.88, 0.95),
+		Color(0.98, 0.84, 0.22),
+		Color(0.45, 0.92, 0.35),
+		Color(0.75, 0.38, 0.98),
+	]
+	for _i in 36:
+		var piece := ColorRect.new()
+		piece.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		piece.size = Vector2(_rng.randf_range(12.0, 24.0), _rng.randf_range(8.0, 16.0))
+		piece.pivot_offset = piece.size * 0.5
+		piece.color = palette[_rng.randi_range(0, palette.size() - 1)]
+		piece.position = Vector2(_rng.randf_range(0.0, vp.x), _rng.randf_range(-40.0, vp.y * 0.45))
+		piece.rotation = _rng.randf_range(0.0, TAU)
+		_splat_layer.add_child(piece)
+		_active_splats.append({
+			"node": piece,
+			"life": 3.5,
+			"max_life": 3.5,
+			"vel": Vector2(_rng.randf_range(-65.0, 65.0), _rng.randf_range(110.0, 230.0)),
+			"spin": _rng.randf_range(-6.0, 6.0),
+			"kind": "confetti",
+		})
+
+
+func _clear_screen_splats() -> void:
+	for s in _active_splats:
+		var node: Control = s["node"]
+		if is_instance_valid(node):
+			node.queue_free()
+	_active_splats.clear()
+
+
+func _update_screen_splats(delta: float) -> void:
+	for i in range(_active_splats.size() - 1, -1, -1):
+		var s: Dictionary = _active_splats[i]
+		var node: Control = s["node"]
+		if not is_instance_valid(node):
+			_active_splats.remove_at(i)
+			continue
+		s["life"] = float(s["life"]) - delta
+		if s["life"] <= 0.0:
+			node.queue_free()
+			_active_splats.remove_at(i)
+			continue
+		var vel: Vector2 = s["vel"]
+		if s["kind"] == "confetti":
+			vel.x += sin(float(s["life"]) * 6.0 + float(i)) * 45.0 * delta
+		node.position += vel * delta
+		node.rotation += float(s["spin"]) * delta
+		var fade := clampf(float(s["life"]) / 1.2, 0.0, 1.0)
+		node.modulate.a = fade * (0.88 if s["kind"] == "tomato" else 0.95)
+
+
+func _spawn_impact_burst(world_pos: Vector3, item_id: String) -> void:
+	var particles := CPUParticles3D.new()
+	particles.global_position = world_pos
+	particles.emitting = true
+	particles.one_shot = true
+	particles.explosiveness = 0.94
+	particles.amount = 18 if item_id in ["confetti_bomb", "rotten_tomato", "frying_pan", "cinderblock"] else 10
+	particles.lifetime = 0.65
+	particles.direction = Vector3(0, 1, 0)
+	particles.spread = 140.0
+	particles.initial_velocity_min = 1.6
+	particles.initial_velocity_max = 4.8
+	particles.gravity = Vector3(0, -9.8, 0)
+
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(0.035, 0.035, 0.035)
+	var mat := StandardMaterial3D.new()
+	var col: Color = ItemCatalog.get_item(item_id).get("color", Color(0.9, 0.85, 0.7))
+	if item_id == "frying_pan":
+		col = Color(1.0, 0.85, 0.35)
+		mat.emission_enabled = true
+		mat.emission = col
+		mat.emission_energy_multiplier = 2.0
+	mat.albedo_color = col
+	mesh.material = mat
+	particles.mesh = mesh
+	add_child(particles)
+	get_tree().create_timer(1.0).timeout.connect(particles.queue_free)
+
+
+func _spawn_knocked_item_arc(seat_idx: int, item_id: String) -> void:
+	if seat_idx < 0 or seat_idx >= SEAT_POSITIONS.size():
+		return
+	var rb := RigidBody3D.new()
+	rb.mass = 0.5
+	rb.collision_layer = 0
+	rb.collision_mask = 1
+	var col := CollisionShape3D.new()
+	var sh := BoxShape3D.new()
+	sh.size = Vector3(0.08, 0.08, 0.08)
+	col.shape = sh
+	rb.add_child(col)
+	rb.add_child(PropMeshFactory.create_item_visual(item_id))
+	var seat_v: Vector3 = SEAT_POSITIONS[seat_idx]
+	var start_pos: Vector3 = seat_v + Vector3(-0.35, 0.95, 0.0).rotated(Vector3.UP, deg_to_rad(SEAT_ROT_Y[seat_idx]))
+	rb.global_position = start_pos
+	add_child(rb)
+	var outward: Vector3 = (seat_v.normalized() + Vector3(_rng.randf_range(-0.5, 0.5), 1.35, _rng.randf_range(-0.5, 0.5))).normalized()
+	rb.linear_velocity = outward * 4.8
+	rb.angular_velocity = Vector3(_rng.randf_range(-10, 10), _rng.randf_range(-10, 10), _rng.randf_range(-10, 10))
+	get_tree().create_timer(2.2).timeout.connect(rb.queue_free)
+
+
+func _spawn_aoe_shockwave(center: Vector3) -> void:
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.85
+	tm.outer_radius = 1.0
+	ring.mesh = tm
+	ring.global_position = center
+	ring.scale = Vector3(0.3, 0.3, 0.3)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.88, 0.25, 0.72)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.85, 0.2)
+	mat.emission_energy_multiplier = 2.0
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring.material_override = mat
+	add_child(ring)
+	var tw := create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(ring, "scale", Vector3(4.2, 0.6, 4.2), 0.38).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(mat, "albedo_color:a", 0.0, 0.38)
+	tw.chain().tween_callback(ring.queue_free)
 
 
 func _on_pass_or_cancel_solve() -> void:
