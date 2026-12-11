@@ -74,6 +74,8 @@ var _pause_modal: PanelContainer
 var _pause_settings_panel: SettingsPanel
 var _legend_modal: PanelContainer
 var _legend_content: VBoxContainer
+var _sandbox_drawer: SandboxDrawer
+var _hud_canvas: CanvasLayer
 
 
 func _ready() -> void:
@@ -81,10 +83,11 @@ func _ready() -> void:
 	_build_dungeon_environment()
 	_build_ragdoll_and_marquee()
 	_build_human_camera_and_hitbox()
-	_build_hud()
 
 	is_sandbox_match = GameSession.launch_sandbox
 	_active_save_manager = SaveManager.create_sandbox(GameSession.save_manager.settings) if is_sandbox_match else GameSession.save_manager
+	_build_hud()
+
 	driver = LocalMatchDriver.new(_active_save_manager)
 	controller = driver.controller
 	controller.sandbox_enabled = is_sandbox_match
@@ -93,6 +96,12 @@ func _ready() -> void:
 	driver.start_match(GameSession.launch_mode, GameSession.launch_ai_count, GameSession.launch_starting_lives)
 	local_seat_index = driver.get_local_seat_index()
 	_align_camera_and_hitbox_to_local_seat()
+	if is_sandbox_match:
+		_sandbox_drawer = SandboxDrawer.new()
+		_sandbox_drawer.visible = false
+		_sandbox_drawer.setup(self, controller)
+		_sandbox_drawer.close_requested.connect(func(): _set_sandbox_drawer_open(false))
+		_hud_canvas.add_child(_sandbox_drawer)
 	GameSession.sfx.start_music(float(GameSession.save_manager.settings.get("music_volume", 0.6)))
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -272,8 +281,9 @@ func _get_local_table() -> PlayerTable3D:
 
 
 func _build_hud() -> void:
-	var canvas := CanvasLayer.new()
-	add_child(canvas)
+	_hud_canvas = CanvasLayer.new()
+	add_child(_hud_canvas)
+	var canvas := _hud_canvas
 
 	# Retro PS1/Vignette Shader Overlay
 	_retro_rect = ColorRect.new()
@@ -450,6 +460,15 @@ func _build_hud() -> void:
 	res_btn.custom_minimum_size = Vector2(0, 38)
 	res_btn.pressed.connect(_toggle_pause)
 	pv.add_child(res_btn)
+	if is_sandbox_match:
+		var sb_open_btn := Button.new()
+		sb_open_btn.text = "TESTING DRAWER [F1]"
+		sb_open_btn.custom_minimum_size = Vector2(0, 38)
+		sb_open_btn.pressed.connect(func():
+			_toggle_pause()
+			_set_sandbox_drawer_open(true)
+		)
+		pv.add_child(sb_open_btn)
 	var leg_btn := Button.new()
 	leg_btn.text = "CONTROLS & ITEM LEGEND"
 	leg_btn.custom_minimum_size = Vector2(0, 38)
@@ -615,7 +634,10 @@ func _on_round_started(_r: int) -> void:
 	_rebuild_tables_and_ais()
 	ragdoll.set_limb_count(0)
 	_sync_all_views()
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if _sandbox_drawer != null:
+		_sandbox_drawer.refresh_state()
+	if not _sandbox_drawer_open:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _on_turn_changed(seat_idx: int, phase: int) -> void:
@@ -925,6 +947,18 @@ func _raycast_center(max_dist: float, mask: int) -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if is_sandbox_match and event.keycode == KEY_F1 and not _paused:
+			_set_sandbox_drawer_open(not _sandbox_drawer_open)
+			return
+		if _sandbox_drawer_open:
+			if event.keycode == KEY_ESCAPE:
+				_set_sandbox_drawer_open(false)
+			return
+
+	if _sandbox_drawer_open:
+		return
+
 	if event is InputEventKey and not event.echo:
 		if event.keycode == KEY_SHIFT:
 			if event.pressed:
@@ -1541,10 +1575,41 @@ func _maybe_ai_realtime_throw() -> void:
 
 # === SANDBOX ROOM HELPERS ===
 
+func _set_sandbox_drawer_open(open: bool) -> void:
+	if not is_sandbox_match or _sandbox_drawer == null:
+		return
+	_sandbox_drawer_open = open
+	_sandbox_drawer.visible = open
+	if open:
+		_rmb_zoom_held = false
+		_shift_zoom_held = false
+		if camera != null:
+			camera.is_zooming = false
+		_sandbox_drawer.refresh_state()
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		if get_viewport() != null:
+			get_viewport().gui_release_focus()
+		if _paused or _round_modal.visible:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		else:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func set_sandbox_freeze_timers(frozen: bool) -> void:
+	_sandbox_freeze_timers = frozen
+
+
+func set_sandbox_pause_ai(paused_ai: bool) -> void:
+	_sandbox_pause_ai = paused_ai
+
+
 func sandbox_sync_ui() -> void:
 	if ragdoll != null and controller != null:
 		ragdoll.set_limb_count(controller.state.limbs)
 	_sync_all_views()
+	if _sandbox_drawer != null and _sandbox_drawer_open:
+		_sandbox_drawer.refresh_state()
 
 
 func sandbox_step_ai_turn() -> void:
