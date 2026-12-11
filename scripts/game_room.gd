@@ -42,6 +42,9 @@ var _shift_zoom_held: bool = false
 var _round_beat_timer: float = 0.0
 var _pending_modal_text: String = ""
 var _pending_modal_is_match_over: bool = false
+var _sandbox_freeze_timers: bool = false
+var _sandbox_pause_ai: bool = false
+var _sandbox_drawer_open: bool = false
 
 # AI Turn Sequencer
 var _ai_busy: bool = false
@@ -84,6 +87,7 @@ func _ready() -> void:
 	_active_save_manager = SaveManager.create_sandbox(GameSession.save_manager.settings) if is_sandbox_match else GameSession.save_manager
 	driver = LocalMatchDriver.new(_active_save_manager)
 	controller = driver.controller
+	controller.sandbox_enabled = is_sandbox_match
 	_connect_controller_signals()
 
 	driver.start_match(GameSession.launch_mode, GameSession.launch_ai_count, GameSession.launch_starting_lives)
@@ -626,7 +630,7 @@ func _on_turn_changed(seat_idx: int, phase: int) -> void:
 		_solve_panel.visible = false
 
 	var active_seat := controller.state.get_seat(seat_idx)
-	if active_seat != null and not active_seat.is_human and (phase == GameState.Phase.LETTER_PHASE or phase == GameState.Phase.WORD_SOLVE_PHASE or phase == GameState.Phase.TARGET_SELECT):
+	if active_seat != null and not active_seat.is_human and not _sandbox_pause_ai and (phase == GameState.Phase.LETTER_PHASE or phase == GameState.Phase.WORD_SOLVE_PHASE or phase == GameState.Phase.TARGET_SELECT):
 		_run_ai_turn(seat_idx, phase)
 
 
@@ -764,7 +768,8 @@ func _process(delta: float) -> void:
 	if _paused:
 		return
 
-	driver.tick(delta)
+	if not _sandbox_freeze_timers and not _sandbox_drawer_open:
+		driver.tick(delta)
 	_sync_timer_labels()
 	_flicker_torches(delta)
 	_update_hand_animation(delta)
@@ -779,7 +784,7 @@ func _process(delta: float) -> void:
 			_reveal_round_modal()
 
 	# Periodically let an alive AI chuck a real-time prop!
-	if controller.state.phase == GameState.Phase.LETTER_PHASE:
+	if controller.state.phase == GameState.Phase.LETTER_PHASE and not _sandbox_pause_ai and not _sandbox_drawer_open:
 		_ai_throw_cooldown -= delta
 		if _ai_throw_cooldown <= 0.0:
 			_ai_throw_cooldown = _rng.randf_range(3.5, 6.5)
@@ -1532,3 +1537,43 @@ func _maybe_ai_realtime_throw() -> void:
 		ai_views[thrower.seat_index].show_quip(AIPersonalities.pick_taunt(p, "throw", _rng), 1.8)
 	_spawn_thrown_projectile(item_id, thrower.seat_index, origin, dir.normalized() * 14.5)
 	_sync_all_views()
+
+
+# === SANDBOX ROOM HELPERS ===
+
+func sandbox_sync_ui() -> void:
+	if ragdoll != null and controller != null:
+		ragdoll.set_limb_count(controller.state.limbs)
+	_sync_all_views()
+
+
+func sandbox_step_ai_turn() -> void:
+	if not is_sandbox_match or _ai_busy:
+		return
+	var st := controller.state
+	var active := st.get_active_seat()
+	if active != null and not active.is_human and active.alive:
+		_run_ai_turn(active.seat_index, st.phase)
+
+
+func sandbox_force_ai_throw(ai_seat: int, item_id: String, target_type: String = "local", target_seat: int = -1) -> bool:
+	if not is_sandbox_match:
+		return false
+	var thrower := controller.state.get_seat(ai_seat)
+	if thrower == null or ai_seat < 0 or ai_seat >= SEAT_POSITIONS.size():
+		return false
+	var target_pos := camera.global_position
+	if target_type == "ragdoll":
+		target_pos = Vector3(0.0, 2.35, 0.0)
+	elif target_type == "opponent" and target_seat >= 0 and target_seat < SEAT_POSITIONS.size():
+		target_pos = camera.global_position if target_seat == local_seat_index else (SEAT_POSITIONS[target_seat] + Vector3(0.0, 1.42, 0.0))
+
+	var thrower_pos: Vector3 = SEAT_POSITIONS[ai_seat]
+	var origin: Vector3 = thrower_pos + Vector3(0.0, 1.45, 0.0) + (target_pos - thrower_pos).normalized() * 0.55
+	var dir: Vector3 = (target_pos - origin).normalized() + Vector3(0.0, 0.14, 0.0)
+	if ai_views.has(ai_seat):
+		var p := AIPersonalities.get_by_id(thrower.personality_id)
+		ai_views[ai_seat].show_quip(AIPersonalities.pick_taunt(p, "throw", _rng), 1.8)
+	_spawn_thrown_projectile(item_id, ai_seat, origin, dir.normalized() * 14.5)
+	_sync_all_views()
+	return true

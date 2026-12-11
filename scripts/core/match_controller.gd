@@ -24,6 +24,7 @@ var word_bank := WordBank.new()
 var save_manager: SaveManager
 var rng := RandomNumberGenerator.new()
 var local_seat_index: int = 0
+var sandbox_enabled: bool = false
 
 
 func _init(p_save_manager: SaveManager = null) -> void:
@@ -516,3 +517,283 @@ func _award_coins(seat_idx: int, amount: int, reason: String) -> void:
 	if seat_idx == local_seat_index:
 		save_manager.add_coins(amount)
 	coins_awarded.emit(seat_idx, amount, reason)
+
+
+# === SANDBOX QA HOOKS (strictly gated behind sandbox_enabled) ===
+
+func sandbox_grant_ability(seat_idx: int, item_id: String) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	var info := ItemCatalog.get_item(item_id)
+	if seat == null or info.is_empty() or int(info.get("kind", -1)) != ItemCatalog.Kind.ABILITY:
+		return false
+	if seat.ability_items.size() >= GameState.MAX_ABILITY_SLOTS:
+		seat.ability_items.remove_at(0)
+	seat.ability_items.append(item_id)
+	log_message.emit("[SANDBOX] Granted %s to %s." % [info.get("name", item_id), seat.display_name])
+	return true
+
+
+func sandbox_clear_abilities(seat_idx: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	if seat == null:
+		return false
+	seat.ability_items.clear()
+	log_message.emit("[SANDBOX] Cleared abilities for %s." % seat.display_name)
+	return true
+
+
+func sandbox_grant_throwable(seat_idx: int, item_id: String) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	var info := ItemCatalog.get_item(item_id)
+	if seat == null or info.is_empty() or int(info.get("kind", -1)) != ItemCatalog.Kind.THROWABLE:
+		return false
+	if bool(info.get("unlimited", false)):
+		return true
+	if seat.throwables.size() >= GameState.MAX_THROWABLES_PER_ROUND:
+		seat.throwables.remove_at(0)
+	seat.throwables.append(item_id)
+	log_message.emit("[SANDBOX] Granted %s to %s." % [info.get("name", item_id), seat.display_name])
+	return true
+
+
+func sandbox_clear_throwables(seat_idx: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	if seat == null:
+		return false
+	seat.throwables.clear()
+	log_message.emit("[SANDBOX] Cleared throwables for %s." % seat.display_name)
+	return true
+
+
+func sandbox_force_ability(actor_seat: int, item_id: String, target_seat: int = -1, target_key: String = "") -> Dictionary:
+	if not sandbox_enabled:
+		return {"ok": false, "reason": "Sandbox not enabled."}
+	var actor := state.get_seat(actor_seat)
+	var info := ItemCatalog.get_item(item_id)
+	if actor == null or not actor.alive or info.is_empty() or int(info.get("kind", -1)) != ItemCatalog.Kind.ABILITY:
+		return {"ok": false, "reason": "Invalid actor or ability."}
+
+	var ttype := int(info.get("target", ItemCatalog.TargetType.NONE))
+	var resolved_target := target_seat
+	if ttype == ItemCatalog.TargetType.OPPONENT and (resolved_target == -1 or resolved_target == actor_seat):
+		if actor_seat != local_seat_index and state.get_seat(local_seat_index) != null and state.get_seat(local_seat_index).alive:
+			resolved_target = local_seat_index
+		else:
+			var rivals := state.get_alive_rivals(actor_seat)
+			resolved_target = rivals[0].seat_index if not rivals.is_empty() else -1
+
+	var resolved_key := target_key.to_upper()
+	if ttype == ItemCatalog.TargetType.KEY and resolved_key.is_empty():
+		var avail := state.get_available_keyboard_letters()
+		if not avail.is_empty():
+			resolved_key = avail[0]
+
+	var had_item := actor.ability_items.has(item_id)
+	if not had_item:
+		actor.ability_items.append(item_id)
+
+	if item_id == "brass_bell":
+		var bell_res := _cmd_use_ability(actor_seat, "brass_bell", -1, "")
+		if not bell_res.get("ok", false) and not had_item:
+			var idx := actor.ability_items.rfind(item_id)
+			if idx != -1:
+				actor.ability_items.remove_at(idx)
+		return bell_res
+
+	var prev_turn := state.turn_index
+	var prev_phase := state.phase
+	var prev_silenced := actor.silenced_turns
+	var prev_cancelled := actor.item_phase_cancelled
+
+	state.turn_index = actor_seat
+	state.phase = GameState.Phase.LETTER_PHASE
+	actor.silenced_turns = 0
+	actor.item_phase_cancelled = false
+
+	var res := _cmd_use_ability(actor_seat, item_id, resolved_target, resolved_key)
+
+	actor.silenced_turns = prev_silenced
+	actor.item_phase_cancelled = prev_cancelled
+	if not res.get("ok", false) and not had_item:
+		var idx := actor.ability_items.rfind(item_id)
+		if idx != -1:
+			actor.ability_items.remove_at(idx)
+	if state.phase != GameState.Phase.ROUND_OVER and state.phase != GameState.Phase.MATCH_OVER:
+		state.turn_index = prev_turn
+		state.phase = prev_phase
+	return res
+
+
+func sandbox_set_limbs(count: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	var target := clampi(count, 0, GameState.MAX_LIMBS)
+	var prev := state.limbs
+	state.limbs = target
+	limb_changed.emit(state.limbs, state.limbs - prev, state.turn_index)
+	if state.limbs >= 4 and not state.clue_revealed:
+		state.clue_revealed = true
+		clue_unlocked.emit(state.clue)
+	if state.limbs >= GameState.MAX_LIMBS and state.phase != GameState.Phase.ROUND_OVER and state.phase != GameState.Phase.MATCH_OVER:
+		_trigger_hanging_loss(state.turn_index)
+	return true
+
+
+func sandbox_set_word(raw_word: String, p_category: String = "Sandbox", p_clue: String = "Custom Sandbox test word.") -> bool:
+	if not sandbox_enabled:
+		return false
+	var norm := GameState.normalize_phrase(raw_word)
+	if norm.is_empty():
+		return false
+	state.secret_word = norm
+	state.category = p_category
+	state.clue = p_clue
+	state.guessed_letters.clear()
+	state.glued_letters.clear()
+	state.letters_guessed_count = 0
+	state.clue_revealed = false
+	_clear_all_scanned_vowels()
+	if state.phase != GameState.Phase.LETTER_PHASE:
+		state.phase = GameState.Phase.LETTER_PHASE
+		state.letter_timer = GameState.LETTER_TURN_SECONDS
+	turn_changed.emit(state.turn_index, state.phase)
+	log_message.emit("[SANDBOX] Secret word set to '%s'." % norm)
+	return true
+
+
+func sandbox_leave_one_letter() -> String:
+	if not sandbox_enabled:
+		return ""
+	var remaining := state.get_unguessed_secret_letters()
+	if remaining.size() <= 1:
+		return remaining[0] if remaining.size() == 1 else ""
+	for i in range(0, remaining.size() - 1):
+		var ch: String = remaining[i]
+		if not state.guessed_letters.has(ch):
+			state.guessed_letters.append(ch)
+			state.letters_guessed_count += 1
+	_clear_all_scanned_vowels()
+	var last_letter: String = remaining[remaining.size() - 1]
+	log_message.emit("[SANDBOX] Revealed all letters except '%s'." % last_letter)
+	return last_letter
+
+
+func sandbox_set_lives(seat_idx: int, lives: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	if seat == null:
+		return false
+	seat.lives = clampi(lives, 0, 7)
+	seat.alive = seat.lives > 0
+	if not seat.alive and state.turn_index == seat_idx and state.get_alive_count() > 0:
+		state.turn_index = state.next_alive_seat(seat_idx)
+		turn_changed.emit(state.turn_index, state.phase)
+	return true
+
+
+func sandbox_kill_seat(seat_idx: int) -> bool:
+	return sandbox_set_lives(seat_idx, 0)
+
+
+func sandbox_revive_seat(seat_idx: int, lives: int = 3) -> bool:
+	return sandbox_set_lives(seat_idx, maxi(1, lives))
+
+
+func sandbox_set_active_turn(seat_idx: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	if seat == null or not seat.alive:
+		return false
+	state.turn_index = seat_idx
+	state.phase = GameState.Phase.LETTER_PHASE
+	state.letter_timer = GameState.LETTER_TURN_SECONDS
+	turn_changed.emit(state.turn_index, state.phase)
+	log_message.emit("[SANDBOX] Active turn set to %s." % seat.display_name)
+	return true
+
+
+func sandbox_toggle_double_trouble() -> bool:
+	if not sandbox_enabled:
+		return false
+	state.double_trouble_active = not state.double_trouble_active
+	log_message.emit("[SANDBOX] Double Trouble %s." % ("ENABLED" if state.double_trouble_active else "DISABLED"))
+	return true
+
+
+func sandbox_clear_glued_keys() -> bool:
+	if not sandbox_enabled:
+		return false
+	state.glued_letters.clear()
+	log_message.emit("[SANDBOX] Cleared all glued keys.")
+	return true
+
+
+func sandbox_clear_debuffs(seat_idx: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	if seat == null:
+		return false
+	seat.reset_round_status()
+	log_message.emit("[SANDBOX] Cleared debuffs for %s." % seat.display_name)
+	return true
+
+
+func sandbox_set_endless_wave(wave_num: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	state.mode = GameState.Mode.ENDLESS
+	state.round_number = maxi(0, wave_num - 1)
+	var local_seat := state.get_seat(local_seat_index)
+	if local_seat != null and not local_seat.alive:
+		local_seat.alive = true
+		local_seat.lives = 3
+	start_next_round()
+	return true
+
+
+func sandbox_add_streak(seat_idx: int, count: int = 10) -> bool:
+	if not sandbox_enabled:
+		return false
+	var seat := state.get_seat(seat_idx)
+	if seat == null or not seat.is_human:
+		return false
+	for _i in maxi(1, count):
+		_increment_human_streak(seat_idx)
+	return true
+
+
+func sandbox_enter_target_select(solver_seat: int = -1) -> bool:
+	if not sandbox_enabled:
+		return false
+	var s_idx := solver_seat if solver_seat != -1 else local_seat_index
+	if state.get_alive_rivals(s_idx).size() < 2:
+		for s in state.seats:
+			if s.seat_index != s_idx and not s.alive:
+				s.alive = true
+				s.lives = maxi(1, s.lives)
+	if state.get_alive_rivals(s_idx).size() < 2:
+		return false
+	state.pending_solver_seat = s_idx
+	state.phase = GameState.Phase.TARGET_SELECT
+	target_selection_started.emit(s_idx)
+	turn_changed.emit(s_idx, state.phase)
+	log_message.emit("[SANDBOX] Entered TARGET_SELECT for %s." % state.get_seat(s_idx).display_name)
+	return true
+
+
+func sandbox_force_match_end(winner_seat: int) -> bool:
+	if not sandbox_enabled:
+		return false
+	_end_match(winner_seat)
+	return true
