@@ -216,15 +216,26 @@ func _test_all_11_abilities() -> void:
 	var bell := mc.dispatch(GameCommands.use_ability(0, "brass_bell"))
 	_assert(bell.get("ok", false) and mc.state.turn_index == 2, "Brass Bell skips AI turn in real time")
 
-	# 5. Ink Bomb (including applying & decaying on local human seat), 6. Superglue, 7. Pickpocket Hook, 8. Vowel Scanner
+	# 5. Ink Bomb: clears strictly when affected player's turn ends (miss, pass, Brass Bell skip, Cold Gamble)
 	mc.state.turn_index = 1
 	mc.state.phase = GameState.Phase.LETTER_PHASE
 	mc.state.seats[1].ability_items = ["ink_bomb", "duct_tape"]
 	_assert(mc.dispatch(GameCommands.use_ability(1, "ink_bomb", 0)).get("ok", false) and mc.state.seats[0].inked_turns == 1, "AI Ink Bomb inks local human seat")
+	# Ringing Brass Bell on a RIVAL's turn does NOT clear local player's own pending ink
+	mc.state.seats[0].ability_items = ["brass_bell", "brass_bell"]
+	_assert(mc.dispatch(GameCommands.use_ability(0, "brass_bell")).get("ok", false), "Brass Bell skips rival seat 1 turn")
+	_assert(mc.state.seats[0].inked_turns == 1, "Skipping rival turn does not clear human's own pending ink")
+	# Ringing Brass Bell on YOUR OWN inked turn clears ink as your turn ends
+	mc.state.turn_index = 0
+	mc.state.phase = GameState.Phase.LETTER_PHASE
+	_assert(mc.dispatch(GameCommands.use_ability(0, "brass_bell")).get("ok", false), "Brass Bell skips own inked turn")
+	_assert(mc.state.seats[0].inked_turns == 0, "Ringing Brass Bell on own turn clears Ink Bomb")
+	# Ink also persists through own Word Solve phase and clears once turn ends on pass
+	mc.state.seats[0].inked_turns = 1
 	mc.state.turn_index = 0
 	mc.state.phase = GameState.Phase.LETTER_PHASE
 	mc.dispatch(GameCommands.guess_letter(0, "B"))
-	_assert(mc.state.seats[0].inked_turns == 0, "Local human Ink Bomb clears after 1 turn")
+	_assert(mc.state.seats[0].inked_turns == 0, "Local human Ink Bomb clears after turn ends on miss")
 
 	mc.state.turn_index = 0
 	mc.state.phase = GameState.Phase.LETTER_PHASE

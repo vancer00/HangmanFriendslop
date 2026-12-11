@@ -194,7 +194,6 @@ func _handle_letter_timeout() -> void:
 	log_message.emit("%s ran out of time!" % seat.display_name)
 	if seat.is_human:
 		seat.correct_streak = 0
-	_decay_turn_debuffs(seat)
 	var penalty := 1 + (1 if state.double_trouble_active else 0)
 	state.double_trouble_active = false
 	_add_limbs(penalty, seat.seat_index)
@@ -246,7 +245,6 @@ func _cmd_guess_letter(seat_idx: int, raw_letter: String) -> Dictionary:
 	state.guessed_letters.append(letter)
 	state.letters_guessed_count += 1
 	_clear_all_scanned_vowels()
-	_decay_turn_debuffs(seat)
 
 	var is_hit := state.secret_word.contains(letter)
 	letter_guessed.emit(seat_idx, letter, is_hit)
@@ -473,6 +471,9 @@ func _end_match(winner_seat: int) -> void:
 
 
 func _advance_turn() -> void:
+	var ending_seat := state.get_active_seat()
+	if ending_seat != null:
+		_decay_turn_debuffs(ending_seat)
 	state.turn_index = state.next_alive_seat(state.turn_index)
 	state.phase = GameState.Phase.LETTER_PHASE
 	state.letter_timer = GameState.LETTER_TURN_SECONDS
