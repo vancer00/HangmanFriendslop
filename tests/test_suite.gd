@@ -372,6 +372,12 @@ func _test_sandbox_controller_hooks() -> void:
 	mc.sandbox_set_limbs(6)
 	_assert(mc.state.phase == GameState.Phase.ROUND_OVER, "sandbox_set_limbs(6) triggers real hanging loss")
 
+	# Smoke-test SandboxDrawer UI construction & state refresh
+	var drawer := SandboxDrawer.new()
+	drawer.setup(null, mc)
+	_assert(drawer.tabs != null and drawer.tabs.get_tab_count() >= 2, "SandboxDrawer builds Items & AI and Match & State tabs cleanly")
+	drawer.free()
+
 
 func _test_ai_personalities_and_brain() -> void:
 	var rng := RandomNumberGenerator.new()
