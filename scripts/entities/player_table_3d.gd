@@ -19,6 +19,7 @@ var _ability_slots: Array[Node3D] = []
 var _throwable_slots: Array[Node3D] = []
 var _squeaky_slot: Node3D
 var _exposed_label: Label3D
+var _slate_ink_overlay: Node3D
 
 
 func _ready() -> void:
@@ -146,6 +147,31 @@ func _build_human_controls() -> void:
 	slate_timer_label.modulate = Color(0.95, 0.45, 0.32)
 	slate.add_child(slate_timer_label)
 
+	# Ink Bomb splatter blotches partially obscuring tabletop slate while inked
+	_slate_ink_overlay = Node3D.new()
+	_slate_ink_overlay.visible = false
+	slate.add_child(_slate_ink_overlay)
+
+	var ink_mat := StandardMaterial3D.new()
+	ink_mat.albedo_texture = DungeonTextures.get_splat_texture(Color(0.03, 0.03, 0.05, 1.0))
+	ink_mat.albedo_color = Color(0.04, 0.04, 0.06, 0.96)
+	ink_mat.roughness = 0.2
+	ink_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var slate_blobs := [
+		{"pos": Vector3(-0.16, 0.01, 0.026), "size": Vector2(0.32, 0.21), "rot": 14.0},
+		{"pos": Vector3(0.14, -0.03, 0.027), "size": Vector2(0.30, 0.20), "rot": -22.0},
+		{"pos": Vector3(0.0, 0.02, 0.028), "size": Vector2(0.24, 0.16), "rot": 35.0},
+	]
+	for sb in slate_blobs:
+		var q := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		qm.size = sb["size"]
+		q.mesh = qm
+		q.position = sb["pos"]
+		q.rotation_degrees = Vector3(0.0, 0.0, sb["rot"])
+		q.material_override = ink_mat
+		_slate_ink_overlay.add_child(q)
+
 	# Cold Gamble Lever on front-left corner
 	var lever_body := StaticBody3D.new()
 	lever_body.position = Vector3(-0.56, 0.84, 0.24)
@@ -188,7 +214,10 @@ func sync_seat(seat: GameState.PlayerSeat, state: GameState) -> void:
 		_exposed_label.visible = false
 
 	if is_local_seat and letter_board != null:
-		letter_board.sync_with_state(state)
+		var is_inked := seat.inked_turns > 0
+		letter_board.sync_with_state(state, is_inked)
+		if _slate_ink_overlay != null:
+			_slate_ink_overlay.visible = is_inked
 		var can_cg := state.can_cold_gamble() and state.turn_index == seat_index
 		gamble_lever_mat.emission_energy_multiplier = 1.6 if can_cg else 0.05
 		gamble_lever_mat.albedo_color = Color(0.95, 0.72, 0.2) if can_cg else Color(0.3, 0.26, 0.2)

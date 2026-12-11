@@ -216,7 +216,16 @@ func _test_all_11_abilities() -> void:
 	var bell := mc.dispatch(GameCommands.use_ability(0, "brass_bell"))
 	_assert(bell.get("ok", false) and mc.state.turn_index == 2, "Brass Bell skips AI turn in real time")
 
-	# 5. Ink Bomb, 6. Superglue, 7. Pickpocket Hook, 8. Vowel Scanner, 9. Loaded Dice, 10. Reverse Gear, 11. Voodoo Pin
+	# 5. Ink Bomb (including applying & decaying on local human seat), 6. Superglue, 7. Pickpocket Hook, 8. Vowel Scanner
+	mc.state.turn_index = 1
+	mc.state.phase = GameState.Phase.LETTER_PHASE
+	mc.state.seats[1].ability_items = ["ink_bomb", "duct_tape"]
+	_assert(mc.dispatch(GameCommands.use_ability(1, "ink_bomb", 0)).get("ok", false) and mc.state.seats[0].inked_turns == 1, "AI Ink Bomb inks local human seat")
+	mc.state.turn_index = 0
+	mc.state.phase = GameState.Phase.LETTER_PHASE
+	mc.dispatch(GameCommands.guess_letter(0, "B"))
+	_assert(mc.state.seats[0].inked_turns == 0, "Local human Ink Bomb clears after 1 turn")
+
 	mc.state.turn_index = 0
 	mc.state.phase = GameState.Phase.LETTER_PHASE
 	mc.state.seats[1].ability_items = ["duct_tape"]

@@ -518,8 +518,12 @@ func _on_limb_changed(new_limbs: int, delta: int, _cause: int) -> void:
 
 
 func _on_ability_used(res: Dictionary) -> void:
-	if res.get("item_id", "") == "brass_bell":
+	var item_id := String(res.get("item_id", ""))
+	if item_id == "brass_bell":
 		GameSession.sfx.play_sfx("bell_ding")
+	elif item_id == "ink_bomb" and int(res.get("target_seat", -1)) == local_seat_index:
+		GameSession.sfx.play_sfx("splat")
+		camera.add_hit_flinch(6.0)
 	else:
 		GameSession.sfx.play_sfx("hit_ding", 0.85)
 	_sync_all_views()
@@ -665,7 +669,11 @@ func _update_hover_raycast() -> void:
 			var l := String(col.get_meta("letter", ""))
 			if local_tbl != null and local_tbl.letter_board != null:
 				local_tbl.letter_board.set_hovered_key(l)
-			_hover_label.text = "[LMB] Press '%s'" % l
+			var local_s := controller.state.get_seat(local_seat_index)
+			if local_s != null and local_s.inked_turns > 0:
+				_hover_label.text = "[LMB] Press ??? (BOARD INKED!)"
+			else:
+				_hover_label.text = "[LMB] Press '%s'" % l
 		"ability_item":
 			var iid := String(col.get_meta("item_id", ""))
 			var info := ItemCatalog.get_item(iid)
