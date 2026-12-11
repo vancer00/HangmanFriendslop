@@ -66,6 +66,9 @@ var _round_modal_label: Label
 var _round_next_btn: Button
 var _round_menu_btn: Button
 var _pause_modal: PanelContainer
+var _pause_settings_panel: SettingsPanel
+var _legend_modal: PanelContainer
+var _legend_content: VBoxContainer
 
 
 func _ready() -> void:
@@ -419,10 +422,10 @@ func _build_hud() -> void:
 	_pause_modal = PanelContainer.new()
 	_pause_modal.visible = false
 	_pause_modal.set_anchors_preset(Control.PRESET_CENTER)
-	_pause_modal.offset_left = -200
-	_pause_modal.offset_right = 200
-	_pause_modal.offset_top = -130
-	_pause_modal.offset_bottom = 130
+	_pause_modal.offset_left = -210
+	_pause_modal.offset_right = 210
+	_pause_modal.offset_top = -175
+	_pause_modal.offset_bottom = 175
 	_pause_modal.add_theme_stylebox_override("panel", modal_sb)
 	canvas.add_child(_pause_modal)
 
@@ -436,12 +439,84 @@ func _build_hud() -> void:
 	pv.add_child(p_hdr)
 	var res_btn := Button.new()
 	res_btn.text = "RESUME"
+	res_btn.custom_minimum_size = Vector2(0, 38)
 	res_btn.pressed.connect(_toggle_pause)
 	pv.add_child(res_btn)
+	var leg_btn := Button.new()
+	leg_btn.text = "CONTROLS & ITEM LEGEND"
+	leg_btn.custom_minimum_size = Vector2(0, 38)
+	leg_btn.pressed.connect(_open_legend_modal)
+	pv.add_child(leg_btn)
+	var pset_btn := Button.new()
+	pset_btn.text = "SETTINGS"
+	pset_btn.custom_minimum_size = Vector2(0, 38)
+	pset_btn.pressed.connect(func():
+		_pause_modal.visible = false
+		_pause_settings_panel.refresh_from_save()
+		_pause_settings_panel.visible = true
+	)
+	pv.add_child(pset_btn)
 	var ret_btn := Button.new()
 	ret_btn.text = "LEAVE TO MAIN MENU"
+	ret_btn.custom_minimum_size = Vector2(0, 38)
 	ret_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
 	pv.add_child(ret_btn)
+
+	# Shared Live Settings Panel inside Pause Menu
+	_pause_settings_panel = SettingsPanel.new()
+	_pause_settings_panel.setup(GameSession.save_manager)
+	_pause_settings_panel.visible = false
+	_pause_settings_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_pause_settings_panel.offset_left = -230
+	_pause_settings_panel.offset_right = 230
+	_pause_settings_panel.offset_top = -225
+	_pause_settings_panel.offset_bottom = 225
+	_pause_settings_panel.settings_changed.connect(_apply_live_settings)
+	_pause_settings_panel.closed.connect(func():
+		if _paused:
+			_pause_modal.visible = true
+	)
+	canvas.add_child(_pause_settings_panel)
+
+	# Controls & Full Item Legend Modal inside Pause Menu
+	_legend_modal = PanelContainer.new()
+	_legend_modal.visible = false
+	_legend_modal.set_anchors_preset(Control.PRESET_CENTER)
+	_legend_modal.offset_left = -370
+	_legend_modal.offset_right = 370
+	_legend_modal.offset_top = -275
+	_legend_modal.offset_bottom = 275
+	_legend_modal.add_theme_stylebox_override("panel", modal_sb)
+	canvas.add_child(_legend_modal)
+
+	var lv := VBoxContainer.new()
+	lv.add_theme_constant_override("separation", 10)
+	_legend_modal.add_child(lv)
+	var l_hdr := Label.new()
+	l_hdr.text = "CONTROLS & ITEM LEGEND"
+	l_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l_hdr.add_theme_font_size_override("font_size", 22)
+	l_hdr.add_theme_color_override("font_color", Color(0.95, 0.82, 0.48))
+	lv.add_child(l_hdr)
+
+	var l_scroll := ScrollContainer.new()
+	l_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	lv.add_child(l_scroll)
+
+	_legend_content = VBoxContainer.new()
+	_legend_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_legend_content.add_theme_constant_override("separation", 6)
+	l_scroll.add_child(_legend_content)
+
+	var l_close := Button.new()
+	l_close.text = "BACK TO PAUSE MENU"
+	l_close.custom_minimum_size = Vector2(0, 38)
+	l_close.pressed.connect(func():
+		_legend_modal.visible = false
+		if _paused:
+			_pause_modal.visible = true
+	)
+	lv.add_child(l_close)
 
 
 func _connect_controller_signals() -> void:
@@ -1272,10 +1347,85 @@ func _on_pass_or_cancel_solve() -> void:
 		driver.submit_command(GameCommands.pass_solve(local_seat_index))
 
 
+func _apply_live_settings() -> void:
+	var st := GameSession.save_manager.settings
+	GameSession.apply_audio_settings()
+	if camera != null:
+		camera.base_fov = float(st.get("fov", 72.0))
+		camera.sensitivity = float(st.get("mouse_sensitivity", 0.0025))
+	if _retro_rect != null and _retro_rect.material is ShaderMaterial:
+		(_retro_rect.material as ShaderMaterial).set_shader_parameter("enabled", bool(st.get("retro_shader", true)))
+	if ragdoll != null:
+		ragdoll.set_blood_enabled(bool(st.get("blood_enabled", true)))
+
+
+func _open_legend_modal() -> void:
+	_pause_modal.visible = false
+	_rebuild_legend_content()
+	_legend_modal.visible = true
+
+
+func _rebuild_legend_content() -> void:
+	for child in _legend_content.get_children():
+		child.queue_free()
+
+	_add_legend_section("CONTROLS")
+	var controls := [
+		"Mouse Look — Look around the dungeon table (±115° yaw)",
+		"Right-Click or Shift — Hold to Zoom/Inspect, or tap to put back a held throwable",
+		"Left-Click Key / A–Z — Guess a letter on your turn",
+		"G or Brass Lever — Cold Gamble before first letter (+2 limbs if wrong)",
+		"Enter / Tab — Submit Word Solve, or Tab / Empty Enter to pass or cancel safely",
+		"Left-Click Left Tray — Activate an Ability Item (Brass Bell interrupts rival turns!)",
+		"Left-Click Right Rack — Grab a Throwable, aim, and Left-Click to throw",
+		"Space / Enter — Quick-advance Next Round after round summary",
+		"Esc — Pause / Resume",
+	]
+	for line in controls:
+		var lbl := Label.new()
+		lbl.text = "• " + line
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.add_theme_font_size_override("font_size", 14)
+		lbl.add_theme_color_override("font_color", Color(0.88, 0.85, 0.78))
+		_legend_content.add_child(lbl)
+
+	var sm := GameSession.save_manager
+	_add_legend_section("ABILITY ITEMS (Left Tray)")
+	for id in ItemCatalog.get_all_ids(ItemCatalog.Kind.ABILITY):
+		_add_legend_item_row(id, sm)
+
+	_add_legend_section("PHYSICAL THROWABLES (Right Rack)")
+	for id in ItemCatalog.get_all_ids(ItemCatalog.Kind.THROWABLE):
+		_add_legend_item_row(id, sm)
+
+
+func _add_legend_section(title: String) -> void:
+	var h := Label.new()
+	h.text = "\n" + title
+	h.add_theme_font_size_override("font_size", 16)
+	h.add_theme_color_override("font_color", Color(0.95, 0.78, 0.4))
+	_legend_content.add_child(h)
+
+
+func _add_legend_item_row(item_id: String, sm: SaveManager) -> void:
+	var info := ItemCatalog.get_item(item_id)
+	var unlocked := sm.is_unlocked(item_id)
+	var status_tag := "[ACTIVE]" if unlocked else "[LOCKED — Black Market: %d Coins]" % int(info.get("cost", 0))
+	var lbl := Label.new()
+	lbl.text = "• %s %s — %s" % [info.get("name", item_id), status_tag, info.get("desc", "")]
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.add_theme_font_size_override("font_size", 13)
+	lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 0.84) if unlocked else Color(0.58, 0.56, 0.54))
+	_legend_content.add_child(lbl)
+
+
 func _toggle_pause() -> void:
 	_paused = not _paused
 	_pause_modal.visible = _paused
-	if _paused:
+	if not _paused:
+		_pause_settings_panel.visible = false
+		_legend_modal.visible = false
+	else:
 		_rmb_zoom_held = false
 		_shift_zoom_held = false
 		if camera != null:

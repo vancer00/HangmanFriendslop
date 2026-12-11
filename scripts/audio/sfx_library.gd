@@ -38,13 +38,14 @@ func _setup_music() -> void:
 	pulse.loop_mode = AudioStreamWAV.LOOP_FORWARD
 	pulse.loop_end = int(4.0 * SAMPLE_RATE)
 	_music_player.stream = pulse
-	_music_player.bus = "Master"
-	_music_player.volume_db = -14.0
+	_music_player.bus = "Music" if AudioServer.get_bus_index("Music") != -1 else "Master"
+	_music_player.volume_db = -9.0
 	add_child(_music_player)
 
 
-func start_music(volume_linear: float = 0.6) -> void:
-	_music_player.volume_db = linear_to_db(maxf(0.001, volume_linear * 0.35))
+func start_music(_volume_linear: float = -1.0) -> void:
+	_music_player.bus = "Music" if AudioServer.get_bus_index("Music") != -1 else "Master"
+	_music_player.volume_db = -9.0
 	if not _music_player.playing:
 		_music_player.play()
 
@@ -70,6 +71,8 @@ func play_sfx(key: String, pitch: float = 1.0, vol_db: float = -4.0) -> void:
 		return
 	var p := AudioStreamPlayer.new()
 	p.stream = stream
+	var target_bus := "Voice" if key == "ai_grunt" else "SFX"
+	p.bus = target_bus if AudioServer.get_bus_index(target_bus) != -1 else "Master"
 	p.pitch_scale = pitch
 	p.volume_db = vol_db
 	add_child(p)
