@@ -555,6 +555,8 @@ func _rebuild_tables_and_ais() -> void:
 			ai_v.position = SEAT_POSITIONS[idx] + Vector3(0, 0, 0.58).rotated(Vector3.UP, deg_to_rad(SEAT_ROT_Y[idx]))
 			ai_v.rotation_degrees.y = SEAT_ROT_Y[idx]
 			add_child(ai_v)
+			if not seat.alive:
+				ai_v.set_eliminated(true, true)
 			ai_views[idx] = ai_v
 
 
