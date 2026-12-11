@@ -17,6 +17,7 @@ var _splat_overlay: MeshInstance3D
 var _stuck_plane: Node3D
 
 var _flinch_rot: Vector3 = Vector3.ZERO
+var _flinch_hold_timer: float = 0.0
 var _eliminated: bool = false
 var _quip_timer: float = 0.0
 var _look_target: Vector3 = Vector3(0.0, 2.2, 0.0)
@@ -192,13 +193,23 @@ func show_quip(text: String, duration: float = 2.6) -> void:
 	_quip_timer = duration
 
 
-func play_hit_flinch(item_id: String) -> void:
-	_flinch_rot = Vector3(deg_to_rad(28.0), deg_to_rad(randf_range(-24.0, 24.0)), deg_to_rad(randf_range(-16.0, 16.0)))
+func play_hit_flinch(item_id: String, show_taunt: bool = true) -> void:
+	var heavy := item_id in ["red_brick", "cinderblock", "frying_pan"]
+	var pitch_kick := 38.0 if heavy else 26.0
+	var yaw_spread := 32.0 if heavy else 22.0
+	_flinch_rot = Vector3(
+		deg_to_rad(pitch_kick),
+		deg_to_rad(randf_range(-yaw_spread, yaw_spread)),
+		deg_to_rad(randf_range(-20.0, 20.0))
+	)
+	# Brief visual recoil freeze-frame on impact (multiplayer-safe hitstop)
+	_flinch_hold_timer = 0.09 if heavy else 0.045
 	if item_id == "rotten_tomato":
 		_splat_overlay.visible = true
 	elif item_id == "paper_airplane":
 		_stuck_plane.visible = true
-	show_quip(AIPersonalities.pick_taunt(personality, "hit"))
+	if show_taunt:
+		show_quip(AIPersonalities.pick_taunt(personality, "hit"))
 
 
 func sync_status(seat: GameState.PlayerSeat) -> void:
@@ -223,7 +234,10 @@ func _process(delta: float) -> void:
 		if _quip_timer <= 0.0:
 			_quip_label.visible = false
 
-	_flinch_rot = _flinch_rot.lerp(Vector3.ZERO, clampf(delta * 7.0, 0.0, 1.0))
+	if _flinch_hold_timer > 0.0:
+		_flinch_hold_timer -= delta
+	else:
+		_flinch_rot = _flinch_rot.lerp(Vector3.ZERO, clampf(delta * 7.0, 0.0, 1.0))
 
 	if _eliminated:
 		_torso_pivot.rotation = _torso_pivot.rotation.lerp(Vector3(0.45, 0.0, 0.4), clampf(delta * 4.0, 0.0, 1.0))
