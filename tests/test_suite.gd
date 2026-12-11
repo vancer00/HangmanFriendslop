@@ -17,6 +17,7 @@ func _init() -> void:
 	_test_all_8_throwables()
 	_test_save_and_store()
 	_test_ai_personalities_and_brain()
+	_test_nonzero_local_seat_index()
 
 	print("=== Results: %d passed, %d failed ===" % [_passed, _failures.size()])
 	if not _failures.is_empty():
@@ -134,7 +135,7 @@ func _test_endless_mode_waves_and_streak() -> void:
 	mc.state.turn_index = 0
 	mc.state.phase = GameState.Phase.LETTER_PHASE
 	mc.dispatch(GameCommands.guess_letter(0, "Z"))
-	_assert(mc.state.correct_streak == 0, "Wrong guess resets Endless streak to 0")
+	_assert(mc.state.seats[0].correct_streak == 0, "Wrong guess resets Endless streak to 0")
 
 	# Escalating waves at Round 3 and Round 6
 	mc.state.seats[0].ability_items = ["duct_tape"]
@@ -258,3 +259,28 @@ func _test_ai_personalities_and_brain() -> void:
 	var p := AIPersonalities.get_by_id(mc.state.seats[1].personality_id)
 	var letter := AIBrain.choose_letter(mc.state, 1, p, rng)
 	_assert(letter.length() == 1 and letter >= "A" and letter <= "Z", "AIBrain chooses valid letter")
+
+
+func _test_nonzero_local_seat_index() -> void:
+	var sm := _new_test_save()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 3, 2, 2)
+	_assert(mc.local_seat_index == 2, "local_seat_index set to 2")
+	_assert(mc.state.seats[2].is_human and not mc.state.seats[0].is_human, "Human seated at index 2, AI at index 0")
+	_assert(mc.state.turn_index == 2, "Round 1 starts on local_seat_index 2")
+
+	mc.state.secret_word = "TORCH"
+	var hit := mc.dispatch(GameCommands.guess_letter(2, "T"))
+	_assert(hit.get("ok", false) and hit.get("correct", false), "Seat 2 correct letter guess succeeds")
+	_assert(mc.state.seats[2].correct_streak == 1, "Streak increments on seat 2")
+	_assert(mc.state.seats[2].match_coins_earned == 5 and sm.rope_coins == 5, "Coins awarded to local seat 2 and persisted")
+
+	# Direct throw hit from seat 2 awards coins to seat 2
+	var th := mc.dispatch(GameCommands.throw_prop_hit(2, "red_brick", "opponent", 0))
+	_assert(th.get("ok", false) and mc.state.seats[2].match_coins_earned == 10, "Throw hit coins awarded to seat 2")
+
+	# Solve word and target rival at seat 0
+	var solve := mc.dispatch(GameCommands.guess_word(2, "TORCH", false))
+	_assert(solve.get("ok", false) and mc.state.phase == GameState.Phase.TARGET_SELECT, "Seat 2 enters TARGET_SELECT")
+	var pick := mc.dispatch(GameCommands.pick_target(2, 0))
+	_assert(pick.get("ok", false) and mc.state.seats[0].lives == 1, "Seat 2 betrays seat 0")

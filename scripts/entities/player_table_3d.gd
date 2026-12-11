@@ -5,7 +5,7 @@ extends Node3D
 ## 4-slot ability tray, throwable rack, and (for Seat 0) the QWERTY LetterBoard3D & Slate.
 
 @export var seat_index: int = 0
-@export var is_human_seat: bool = false
+@export var is_local_seat: bool = false
 
 var letter_board: LetterBoard3D
 var slate_word_label: Label3D
@@ -24,7 +24,7 @@ var _exposed_label: Label3D
 func _ready() -> void:
 	_build_table_and_chair()
 	_build_trays()
-	if is_human_seat:
+	if is_local_seat:
 		_build_human_controls()
 
 
@@ -178,7 +178,7 @@ func sync_seat(seat: GameState.PlayerSeat, state: GameState) -> void:
 	_sync_ability_tray(seat, state)
 	_sync_throwable_rack(seat)
 
-	if seat.exposed_turns > 0 and not seat.is_human:
+	if seat.exposed_turns > 0 and not is_local_seat:
 		var names: Array[String] = []
 		for id in seat.ability_items:
 			names.append(String(ItemCatalog.get_item(id).get("name", id)))
@@ -187,9 +187,9 @@ func sync_seat(seat: GameState.PlayerSeat, state: GameState) -> void:
 	else:
 		_exposed_label.visible = false
 
-	if is_human_seat and letter_board != null:
+	if is_local_seat and letter_board != null:
 		letter_board.sync_with_state(state)
-		var can_cg := state.can_cold_gamble() and state.turn_index == 0
+		var can_cg := state.can_cold_gamble() and state.turn_index == seat_index
 		gamble_lever_mat.emission_energy_multiplier = 1.6 if can_cg else 0.05
 		gamble_lever_mat.albedo_color = Color(0.95, 0.72, 0.2) if can_cg else Color(0.3, 0.26, 0.2)
 
@@ -253,7 +253,7 @@ func _sync_ability_tray(seat: GameState.PlayerSeat, _state: GameState) -> void:
 		var vis := PropMeshFactory.create_item_visual(item_id)
 		_ability_slots[i].add_child(vis)
 
-		if is_human_seat:
+		if is_local_seat:
 			var body := StaticBody3D.new()
 			body.collision_layer = 2
 			body.set_meta("interact_type", "ability_item")
@@ -277,7 +277,7 @@ func _sync_throwable_rack(seat: GameState.PlayerSeat) -> void:
 		var vis := PropMeshFactory.create_item_visual(item_id)
 		_throwable_slots[i].add_child(vis)
 
-		if is_human_seat:
+		if is_local_seat:
 			var body := StaticBody3D.new()
 			body.collision_layer = 2
 			body.set_meta("interact_type", "throwable_pickup")
@@ -295,7 +295,7 @@ func _sync_throwable_rack(seat: GameState.PlayerSeat) -> void:
 	if seat.alive:
 		var sq_vis := PropMeshFactory.create_item_visual("squeaky_hammer")
 		_squeaky_slot.add_child(sq_vis)
-		if is_human_seat:
+		if is_local_seat:
 			var sq_body := StaticBody3D.new()
 			sq_body.collision_layer = 2
 			sq_body.set_meta("interact_type", "throwable_pickup")

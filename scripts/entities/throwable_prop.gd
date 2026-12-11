@@ -52,13 +52,9 @@ func _on_body_entered(body: Node) -> void:
 		_resolved = true
 		impacted.emit(item_id, attacker_seat, "ragdoll", -1, global_position, body)
 		_lifetime = minf(_lifetime, 1.4)
-	elif ttype == "opponent":
+	elif ttype == "opponent" or ttype == "local_player":
 		var target_seat := int(body.get_meta("seat_index", -1))
-		if target_seat != attacker_seat:
+		if target_seat != -1 and target_seat != attacker_seat:
 			_resolved = true
 			impacted.emit(item_id, attacker_seat, "opponent", target_seat, global_position, body)
-			_lifetime = minf(_lifetime, 1.0)
-	elif ttype == "human_player" and attacker_seat != 0:
-		_resolved = true
-		impacted.emit(item_id, attacker_seat, "opponent", 0, global_position, body)
-		_lifetime = minf(_lifetime, 0.4)
+			_lifetime = minf(_lifetime, 0.4 if ttype == "local_player" else 1.0)
