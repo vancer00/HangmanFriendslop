@@ -5,6 +5,8 @@ extends Node3D
 ## Features distinct procedural masks per personality, head-look tracking,
 ## item-lift telegraphs, physical hit flinching, and 3D floating quips.
 
+const ELIMINATED_TORSO_ROT := Vector3(0.45, 0.0, 0.4)
+
 var seat_index: int = 1
 var personality: Dictionary = {}
 
@@ -212,16 +214,20 @@ func play_hit_flinch(item_id: String, show_taunt: bool = true) -> void:
 		show_quip(AIPersonalities.pick_taunt(personality, "hit"))
 
 
-func sync_status(seat: GameState.PlayerSeat) -> void:
+func sync_status(seat: GameState.PlayerSeat, immediate: bool = false) -> void:
 	_splat_overlay.visible = seat.tomato_turns > 0
 	_stuck_plane.visible = seat.exposed_turns > 0
-	set_eliminated(not seat.alive)
+	set_eliminated(not seat.alive, immediate)
 
 
-func set_eliminated(elim: bool) -> void:
+func set_eliminated(elim: bool, immediate: bool = false) -> void:
 	_eliminated = elim
 	if elim:
 		_name_label.modulate = Color(0.4, 0.35, 0.35)
+		if immediate and _torso_pivot != null:
+			_torso_pivot.rotation = ELIMINATED_TORSO_ROT
+			_flinch_rot = Vector3.ZERO
+			_flinch_hold_timer = 0.0
 
 
 func set_look_target(world_pos: Vector3) -> void:
@@ -240,7 +246,7 @@ func _process(delta: float) -> void:
 		_flinch_rot = _flinch_rot.lerp(Vector3.ZERO, clampf(delta * 7.0, 0.0, 1.0))
 
 	if _eliminated:
-		_torso_pivot.rotation = _torso_pivot.rotation.lerp(Vector3(0.45, 0.0, 0.4), clampf(delta * 4.0, 0.0, 1.0))
+		_torso_pivot.rotation = _torso_pivot.rotation.lerp(ELIMINATED_TORSO_ROT, clampf(delta * 4.0, 0.0, 1.0))
 	else:
 		_torso_pivot.rotation = _torso_pivot.rotation.lerp(Vector3.ZERO, clampf(delta * 5.0, 0.0, 1.0))
 		_head_pivot.rotation = _flinch_rot
