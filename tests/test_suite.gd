@@ -372,10 +372,14 @@ func _test_sandbox_controller_hooks() -> void:
 	mc.sandbox_set_limbs(6)
 	_assert(mc.state.phase == GameState.Phase.ROUND_OVER, "sandbox_set_limbs(6) triggers real hanging loss")
 
-	# Smoke-test SandboxDrawer UI construction & state refresh
+	# Smoke-test SandboxDrawer UI construction, 3 tabs & F2 repeat_last_action
 	var drawer := SandboxDrawer.new()
 	drawer.setup(null, mc)
-	_assert(drawer.tabs != null and drawer.tabs.get_tab_count() >= 2, "SandboxDrawer builds Items & AI and Match & State tabs cleanly")
+	_assert(drawer.tabs != null and drawer.tabs.get_tab_count() == 3, "SandboxDrawer builds all 3 tabs (Items & AI, Match & State, Scenarios)")
+	_assert(drawer.repeat_last_action() == "", "F2 repeat_last_action returns empty before any action is recorded")
+	var repeat_hits := [0]
+	drawer._record_action("Test Action", func(): repeat_hits[0] += 1)
+	_assert(drawer.repeat_last_action() == "Test Action" and repeat_hits[0] == 1, "F2 repeat_last_action invokes recorded callback cleanly")
 	drawer.free()
 
 
