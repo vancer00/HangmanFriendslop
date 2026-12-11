@@ -35,6 +35,9 @@ var _pending_superglue: bool = false
 var _cold_gamble_typing: bool = false
 var _typed_phrase: String = ""
 var _paused: bool = false
+var _round_beat_timer: float = 0.0
+var _pending_modal_text: String = ""
+var _pending_modal_is_match_over: bool = false
 
 # AI Turn Sequencer
 var _ai_busy: bool = false
@@ -50,8 +53,12 @@ var _hover_label: Label
 var _status_label: Label
 var _log_label: Label
 var _solve_panel: PanelContainer
+var _solve_panel_style: StyleBoxFlat
+var _solve_word_label: Label
 var _solve_input_label: Label
 var _solve_timer_label: Label
+var _solve_progress_bar: ProgressBar
+var _solve_hint_label: Label
 var _round_modal: PanelContainer
 var _round_modal_label: Label
 var _round_next_btn: Button
@@ -318,49 +325,71 @@ func _build_hud() -> void:
 	_log_label.add_theme_color_override("font_color", Color(0.85, 0.82, 0.76))
 	canvas.add_child(_log_label)
 
-	# Instant Type-to-Solve Parchment Overlay
+	# Instant Type-to-Solve Parchment Overlay (mouse stays captured for look/zoom)
 	_solve_panel = PanelContainer.new()
 	_solve_panel.visible = false
 	_solve_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_solve_panel.offset_left = -280
-	_solve_panel.offset_right = 280
-	_solve_panel.offset_top = -170
-	_solve_panel.offset_bottom = -55
-	var sp_sb := StyleBoxFlat.new()
-	sp_sb.bg_color = Color(0.14, 0.11, 0.09, 0.94)
-	sp_sb.border_color = Color(0.85, 0.65, 0.25)
-	sp_sb.set_border_width_all(2)
-	sp_sb.set_content_margin_all(12)
-	_solve_panel.add_theme_stylebox_override("panel", sp_sb)
+	_solve_panel.offset_left = -310
+	_solve_panel.offset_right = 310
+	_solve_panel.offset_top = -205
+	_solve_panel.offset_bottom = -42
+	_solve_panel_style = StyleBoxFlat.new()
+	_solve_panel_style.bg_color = Color(0.14, 0.11, 0.09, 0.95)
+	_solve_panel_style.border_color = Color(0.85, 0.65, 0.25)
+	_solve_panel_style.set_border_width_all(2)
+	_solve_panel_style.set_content_margin_all(12)
+	_solve_panel.add_theme_stylebox_override("panel", _solve_panel_style)
 	canvas.add_child(_solve_panel)
 
 	var sv := VBoxContainer.new()
+	sv.add_theme_constant_override("separation", 6)
 	_solve_panel.add_child(sv)
 	_solve_timer_label = Label.new()
 	_solve_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_solve_timer_label.add_theme_font_size_override("font_size", 16)
-	_solve_timer_label.add_theme_color_override("font_color", Color(0.95, 0.6, 0.35))
+	_solve_timer_label.add_theme_color_override("font_color", Color(0.95, 0.72, 0.35))
 	sv.add_child(_solve_timer_label)
+
+	_solve_progress_bar = ProgressBar.new()
+	_solve_progress_bar.min_value = 0.0
+	_solve_progress_bar.max_value = GameState.SOLVE_TURN_SECONDS
+	_solve_progress_bar.value = GameState.SOLVE_TURN_SECONDS
+	_solve_progress_bar.show_percentage = false
+	_solve_progress_bar.custom_minimum_size = Vector2(0, 10)
+	sv.add_child(_solve_progress_bar)
+
+	_solve_word_label = Label.new()
+	_solve_word_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_solve_word_label.add_theme_font_size_override("font_size", 20)
+	_solve_word_label.add_theme_color_override("font_color", Color(0.82, 0.78, 0.68))
+	sv.add_child(_solve_word_label)
 
 	_solve_input_label = Label.new()
 	_solve_input_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_solve_input_label.add_theme_font_size_override("font_size", 26)
 	sv.add_child(_solve_input_label)
 
-	var pass_btn := Button.new()
-	pass_btn.text = "PASS / CANCEL [Tab]"
-	pass_btn.pressed.connect(_on_pass_or_cancel_solve)
-	sv.add_child(pass_btn)
+	_solve_hint_label = Label.new()
+	_solve_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_solve_hint_label.add_theme_font_size_override("font_size", 14)
+	_solve_hint_label.add_theme_color_override("font_color", Color(0.74, 0.7, 0.64))
+	sv.add_child(_solve_hint_label)
+
+	var modal_sb := StyleBoxFlat.new()
+	modal_sb.bg_color = Color(0.14, 0.11, 0.09, 0.95)
+	modal_sb.border_color = Color(0.85, 0.65, 0.25)
+	modal_sb.set_border_width_all(2)
+	modal_sb.set_content_margin_all(14)
 
 	# Round / Match Over Modal
 	_round_modal = PanelContainer.new()
 	_round_modal.visible = false
 	_round_modal.set_anchors_preset(Control.PRESET_CENTER)
-	_round_modal.offset_left = -250
-	_round_modal.offset_right = 250
-	_round_modal.offset_top = -120
-	_round_modal.offset_bottom = 120
-	_round_modal.add_theme_stylebox_override("panel", sp_sb)
+	_round_modal.offset_left = -260
+	_round_modal.offset_right = 260
+	_round_modal.offset_top = -125
+	_round_modal.offset_bottom = 125
+	_round_modal.add_theme_stylebox_override("panel", modal_sb)
 	canvas.add_child(_round_modal)
 
 	var rv := VBoxContainer.new()
@@ -373,7 +402,7 @@ func _build_hud() -> void:
 	rv.add_child(_round_modal_label)
 
 	_round_next_btn = Button.new()
-	_round_next_btn.text = "NEXT ROUND"
+	_round_next_btn.text = "NEXT ROUND [Space / Enter]"
 	_round_next_btn.custom_minimum_size = Vector2(0, 42)
 	_round_next_btn.pressed.connect(_on_next_round_pressed)
 	rv.add_child(_round_next_btn)
@@ -392,7 +421,7 @@ func _build_hud() -> void:
 	_pause_modal.offset_right = 200
 	_pause_modal.offset_top = -130
 	_pause_modal.offset_bottom = 130
-	_pause_modal.add_theme_stylebox_override("panel", sp_sb)
+	_pause_modal.add_theme_stylebox_override("panel", modal_sb)
 	canvas.add_child(_pause_modal)
 
 	var pv := VBoxContainer.new()
@@ -480,6 +509,9 @@ func _sync_all_views() -> void:
 
 
 func _on_round_started(_r: int) -> void:
+	_round_beat_timer = 0.0
+	_pending_modal_text = ""
+	_pending_modal_is_match_over = false
 	_round_modal.visible = false
 	_cold_gamble_typing = false
 	_typed_phrase = ""
@@ -575,15 +607,28 @@ func _on_throwable_hit(res: Dictionary) -> void:
 	_sync_all_views()
 
 
-func _on_round_ended(summary: String, _loser: int, _solver: int) -> void:
+func _on_round_ended(summary: String, loser_seat: int, solver_seat: int) -> void:
 	_solve_panel.visible = false
 	_cold_gamble_typing = false
-	if controller.state.phase == GameState.Phase.MATCH_OVER:
-		return
-	_round_modal_label.text = summary
-	_round_next_btn.visible = true
-	_round_modal.visible = true
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_pending_ability_target = ""
+	_pending_superglue = false
+	_drop_held_throwable()
+	_sync_all_views()
+
+	# Dramatic beat VFX: snuff loser's candle + rival reaction quips while mouse look stays free
+	var loser := controller.state.get_seat(loser_seat)
+	if loser != null and loser_seat >= 0 and loser_seat < tables.size():
+		tables[loser_seat].play_candle_snuff_vfx(loser.lives)
+	if solver_seat != -1 and ai_views.has(solver_seat):
+		var sp := AIPersonalities.get_by_id(controller.state.get_seat(solver_seat).personality_id)
+		ai_views[solver_seat].show_quip(AIPersonalities.pick_taunt(sp, "solve", _rng), 2.4)
+	if ai_views.has(loser_seat):
+		var lp := AIPersonalities.get_by_id(controller.state.get_seat(loser_seat).personality_id)
+		ai_views[loser_seat].show_quip(AIPersonalities.pick_taunt(lp, "panic", _rng), 2.4)
+
+	_pending_modal_text = summary
+	_pending_modal_is_match_over = false
+	_round_beat_timer = 2.5
 
 
 func _on_match_ended(winner_seat: int, endless_round: int) -> void:
@@ -595,14 +640,21 @@ func _on_match_ended(winner_seat: int, endless_round: int) -> void:
 	var best_streak := local_seat.best_streak_this_run if local_seat else 0
 	if winner_seat == local_seat_index:
 		GameSession.sfx.play_sfx("win_fanfare")
-		_round_modal_label.text = "DUNGEON CHAMPION!\nYou survived and earned %d Rope Coins!" % earned
+		_pending_modal_text = "DUNGEON CHAMPION!\nYou survived and earned %d Rope Coins!" % earned
 	elif st.mode == GameState.Mode.ENDLESS:
-		_round_modal_label.text = "ENDLESS RUN OVER!\nReached Wave %d | Best Streak: %d | Coins: +%d" % [
+		_pending_modal_text = "ENDLESS RUN OVER!\nReached Wave %d | Best Streak: %d | Coins: +%d" % [
 			endless_round, best_streak, earned
 		]
 	else:
-		_round_modal_label.text = "ELIMINATED!\nYou dropped into the pit. Coins earned: +%d" % earned
-	_round_next_btn.visible = false
+		_pending_modal_text = "ELIMINATED!\nYou dropped into the pit. Coins earned: +%d" % earned
+	_pending_modal_is_match_over = true
+	if _round_beat_timer <= 0.0:
+		_round_beat_timer = 2.5
+
+
+func _reveal_round_modal() -> void:
+	_round_modal_label.text = _pending_modal_text
+	_round_next_btn.visible = not _pending_modal_is_match_over
 	_round_modal.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -626,6 +678,13 @@ func _process(delta: float) -> void:
 	_update_screen_splats(delta)
 	_update_hover_raycast()
 
+	# Dramatic round-end beat timer (freezes automatically while _paused)
+	if _round_beat_timer > 0.0:
+		_round_beat_timer -= delta
+		if _round_beat_timer <= 0.0:
+			_round_beat_timer = 0.0
+			_reveal_round_modal()
+
 	# Periodically let an alive AI chuck a real-time prop!
 	if controller.state.phase == GameState.Phase.LETTER_PHASE:
 		_ai_throw_cooldown -= delta
@@ -645,10 +704,23 @@ func _sync_timer_labels() -> void:
 		mode_tag, local_seat.lives if local_seat else 0, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
 	]
 	if _solve_panel.visible:
+		_solve_word_label.text = st.get_masked_display()
 		if _cold_gamble_typing:
-			_solve_timer_label.text = "COLD GAMBLE (+2 limbs if wrong!)"
+			_solve_panel_style.bg_color = Color(0.20, 0.09, 0.07, 0.96)
+			_solve_panel_style.border_color = Color(0.95, 0.34, 0.18)
+			_solve_timer_label.text = "COLD GAMBLE — +2 LIMBS IF WRONG! (%.0fs)" % ceilf(st.letter_timer)
+			_solve_timer_label.add_theme_color_override("font_color", Color(1.0, 0.42, 0.25))
+			_solve_progress_bar.max_value = GameState.LETTER_TURN_SECONDS
+			_solve_progress_bar.value = clampf(st.letter_timer, 0.0, GameState.LETTER_TURN_SECONDS)
+			_solve_hint_label.text = "[Enter] Submit Cold Gamble  •  [Tab] or Empty [Enter] Cancel"
 		else:
-			_solve_timer_label.text = "WHOLE-WORD SOLVE: %.1fs (Type A-Z / Space, Enter = Submit)" % st.solve_timer
+			_solve_panel_style.bg_color = Color(0.14, 0.11, 0.09, 0.95)
+			_solve_panel_style.border_color = Color(0.85, 0.65, 0.25)
+			_solve_timer_label.text = "WHOLE-WORD SOLVE — %.1fs" % st.solve_timer
+			_solve_timer_label.add_theme_color_override("font_color", Color(0.95, 0.72, 0.35))
+			_solve_progress_bar.max_value = GameState.SOLVE_TURN_SECONDS
+			_solve_progress_bar.value = clampf(st.solve_timer, 0.0, GameState.SOLVE_TURN_SECONDS)
+			_solve_hint_label.text = "[Enter] Submit  •  [Tab] or Empty [Enter] Pass Safely"
 		_solve_input_label.text = _typed_phrase + "_"
 
 
@@ -666,7 +738,7 @@ func _flicker_torches(_delta: float) -> void:
 
 
 func _update_hover_raycast() -> void:
-	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED or _round_beat_timer > 0.0:
 		_hover_label.text = ""
 		_set_crosshair_state("idle")
 		return
@@ -757,7 +829,13 @@ func _input(event: InputEvent) -> void:
 		if event.keycode == KEY_ESCAPE:
 			_toggle_pause()
 			return
-		if _paused or _round_modal.visible:
+		if _paused:
+			return
+		if _round_modal.visible:
+			if _round_next_btn.visible and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER):
+				_on_next_round_pressed()
+			return
+		if _round_beat_timer > 0.0:
 			return
 		_handle_key_press(event)
 
@@ -766,6 +844,9 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		camera.apply_mouse_motion(event.relative)
+
+	if _round_beat_timer > 0.0:
+		return
 
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_RIGHT:
@@ -788,7 +869,9 @@ func _handle_key_press(ev: InputEventKey) -> void:
 		if ev.keycode == KEY_TAB:
 			_on_pass_or_cancel_solve()
 		elif ev.keycode == KEY_ENTER or ev.keycode == KEY_KP_ENTER:
-			if not _typed_phrase.strip_edges().is_empty():
+			if _typed_phrase.strip_edges().is_empty():
+				_on_pass_or_cancel_solve()
+			else:
 				var was_cg := _cold_gamble_typing
 				_cold_gamble_typing = false
 				_solve_panel.visible = false
@@ -1162,7 +1245,10 @@ func _on_pass_or_cancel_solve() -> void:
 func _toggle_pause() -> void:
 	_paused = not _paused
 	_pause_modal.visible = _paused
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if _paused else Input.MOUSE_MODE_CAPTURED
+	if _paused or _round_modal.visible:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 # === AI TURN SEQUENCER & REAL-TIME THROWS ===
