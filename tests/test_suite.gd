@@ -237,6 +237,12 @@ func _test_all_11_abilities() -> void:
 	_assert(mc.dispatch(GameCommands.use_ability(0, "pickpocket_hook", 1)).get("ok", false) and mc.state.seats[0].ability_items.has("duct_tape"), "Pickpocket Hook steals item")
 	var vs := mc.dispatch(GameCommands.use_ability(0, "vowel_scanner"))
 	_assert(vs.get("ok", false) and int(vs.get("vowel_count", -1)) == 1, "Vowel Scanner counts remaining vowels")
+	_assert(mc.state.seats[0].scanned_vowels == 1 and mc.state.seats[1].scanned_vowels == -1, "Vowel Scanner stores private count on user seat only")
+	# Guessing a letter clears scanned_vowels across seats so intel never goes stale
+	mc.dispatch(GameCommands.guess_letter(0, "Q"))
+	_assert(mc.state.seats[0].scanned_vowels == -1, "Vowel Scanner readout clears on next guessed letter")
+	mc.state.turn_index = 0
+	mc.state.phase = GameState.Phase.LETTER_PHASE
 
 	mc.state.seats[0].ability_items = ["loaded_dice", "reverse_gear", "voodoo_pin"]
 	var ld := mc.dispatch(GameCommands.use_ability(0, "loaded_dice"))

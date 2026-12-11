@@ -245,6 +245,7 @@ func _cmd_guess_letter(seat_idx: int, raw_letter: String) -> Dictionary:
 	var seat := state.get_seat(seat_idx)
 	state.guessed_letters.append(letter)
 	state.letters_guessed_count += 1
+	_clear_all_scanned_vowels()
 	_decay_turn_debuffs(seat)
 
 	var is_hit := state.secret_word.contains(letter)
@@ -324,7 +325,13 @@ func _cmd_use_ability(seat_idx: int, item_id: String, target_seat: int, target_k
 	if not res.get("ok", false):
 		return res
 
-	log_message.emit(res.get("message", ""))
+	if item_id == "magnifying_glass":
+		_clear_all_scanned_vowels()
+
+	var log_text := String(res.get("message", ""))
+	if item_id == "vowel_scanner":
+		log_text = String(res.get("private_message", log_text)) if seat_idx == local_seat_index else String(res.get("public_message", log_text))
+	log_message.emit(log_text)
 	ability_used.emit(res)
 
 	if item_id == "brass_bell":
@@ -470,6 +477,11 @@ func _advance_turn() -> void:
 	state.phase = GameState.Phase.LETTER_PHASE
 	state.letter_timer = GameState.LETTER_TURN_SECONDS
 	turn_changed.emit(state.turn_index, state.phase)
+
+
+func _clear_all_scanned_vowels() -> void:
+	for s in state.seats:
+		s.scanned_vowels = -1
 
 
 func _decay_turn_debuffs(seat: GameState.PlayerSeat) -> void:

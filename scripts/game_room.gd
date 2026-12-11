@@ -458,7 +458,12 @@ func _sync_all_views() -> void:
 			ai_views[i].sync_status(st.seats[i])
 
 	if marquee_label != null:
-		marquee_label.text = "%s\n[%s] • Limbs: %d/6" % [st.get_masked_display(), st.category, st.limbs]
+		var dt_banner := "\n[DOUBLE TROUBLE: +1 EXTRA LIMB]" if st.double_trouble_active else ""
+		var dir_banner := " • ↺ REVERSED" if st.turn_direction < 0 else (" • ↻ CW" if st.get_alive_count() > 2 else "")
+		marquee_label.text = "%s\n[%s] • Limbs: %d/6%s%s" % [
+			st.get_masked_display(), st.category, st.limbs, dir_banner, dt_banner
+		]
+		marquee_label.modulate = Color(1.0, 0.36, 0.32) if st.double_trouble_active else Color(0.95, 0.88, 0.72)
 	GameSession.sfx.set_tension_limbs(st.limbs)
 
 	var local_seat := st.get_seat(local_seat_index)
@@ -630,6 +635,13 @@ func _flicker_torches(_delta: float) -> void:
 	var t := Time.get_ticks_msec() * 0.006
 	for i in torch_lights.size():
 		torch_lights[i].light_energy = 2.4 + sin(t + i * 1.7) * 0.35 + cos(t * 2.3 + i) * 0.15
+	if cage_light != null and controller != null:
+		if controller.state.double_trouble_active:
+			cage_light.light_color = cage_light.light_color.lerp(Color(1.0, 0.14, 0.12), clampf(_delta * 6.0, 0.0, 1.0))
+			cage_light.light_energy = 7.8 + sin(t * 2.4) * 1.6
+		else:
+			cage_light.light_color = cage_light.light_color.lerp(Color(1.0, 0.88, 0.7), clampf(_delta * 5.0, 0.0, 1.0))
+			cage_light.light_energy = lerpf(cage_light.light_energy, 6.5, clampf(_delta * 5.0, 0.0, 1.0))
 
 
 func _update_hover_raycast() -> void:
@@ -677,7 +689,13 @@ func _update_hover_raycast() -> void:
 		"ability_item":
 			var iid := String(col.get_meta("item_id", ""))
 			var info := ItemCatalog.get_item(iid)
-			_hover_label.text = "[LMB] Use %s — %s" % [info.get("name", iid), info.get("desc", "")]
+			var local_s_ab := controller.state.get_seat(local_seat_index)
+			if iid != "brass_bell" and local_s_ab != null and local_s_ab.silenced_turns > 0:
+				_hover_label.text = "[BLOCKED] %s — Silenced by Voodoo Pin!" % info.get("name", iid)
+			elif iid != "brass_bell" and local_s_ab != null and local_s_ab.item_phase_cancelled:
+				_hover_label.text = "[BLOCKED] %s — Stunned by Cinderblock!" % info.get("name", iid)
+			else:
+				_hover_label.text = "[LMB] Use %s — %s" % [info.get("name", iid), info.get("desc", "")]
 		"throwable_pickup":
 			var tid := String(col.get_meta("item_id", ""))
 			var tinfo := ItemCatalog.get_item(tid)
@@ -816,16 +834,38 @@ func _handle_left_click() -> void:
 func _activate_ability_click(item_id: String) -> void:
 	var info := ItemCatalog.get_item(item_id)
 	var ttype := int(info.get("target", ItemCatalog.TargetType.NONE))
+	var res := {}
 	if ttype == ItemCatalog.TargetType.OPPONENT:
-		if controller.state.get_alive_rivals(local_seat_index).size() == 1:
-			var sole_rival := controller.state.get_alive_rivals(local_seat_index)[0].seat_index
-			driver.submit_command(GameCommands.use_ability(local_seat_index, item_id, sole_rival))
+		var rivals := controller.state.get_alive_rivals(local_seat_index)
+		if rivals.size() == 1:
+			res = driver.submit_command(GameCommands.use_ability(local_seat_index, item_id, rivals[0].seat_index))
 		else:
-			_pending_ability_target = item_id
+			var valid_found := false
+			var last_err := {"ok": false, "reason": "No valid rival target."}
+			for r in rivals:
+				var pre := ItemEffects.can_use_ability(controller.state, local_seat_index, item_id, r.seat_index)
+				if pre.get("ok", false):
+					valid_found = true
+					break
+				last_err = pre
+			if valid_found:
+				_pending_ability_target = item_id
+			else:
+				res = last_err
 	elif ttype == ItemCatalog.TargetType.KEY:
-		_pending_superglue = true
+		var avail_keys := controller.state.get_available_keyboard_letters()
+		var sample_k := avail_keys[0] if not avail_keys.is_empty() else "A"
+		var pre_k := ItemEffects.can_use_ability(controller.state, local_seat_index, item_id, -1, sample_k)
+		if pre_k.get("ok", false):
+			_pending_superglue = true
+		else:
+			res = pre_k
 	else:
-		driver.submit_command(GameCommands.use_ability(local_seat_index, item_id))
+		res = driver.submit_command(GameCommands.use_ability(local_seat_index, item_id))
+
+	if not res.is_empty() and not res.get("ok", false):
+		GameSession.sfx.play_sfx("clack", 0.55, -8.0)
+		_on_log_message(String(res.get("reason", "Cannot use that item right now.")))
 
 
 func _pickup_throwable(item_id: String) -> void:
