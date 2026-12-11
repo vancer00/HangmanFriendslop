@@ -16,6 +16,7 @@ func _init() -> void:
 	_test_all_11_abilities()
 	_test_all_8_throwables()
 	_test_save_and_store()
+	_test_sandbox_ephemeral_save()
 	_test_ai_personalities_and_brain()
 	_test_nonzero_local_seat_index()
 
@@ -319,6 +320,19 @@ func _test_save_and_store() -> void:
 	_assert(AudioServer.get_bus_index("SFX") != -1, "SFX AudioServer bus exists")
 	_assert(AudioServer.get_bus_index("Music") != -1, "Music AudioServer bus exists")
 	_assert(AudioServer.get_bus_index("Voice") != -1, "Voice AudioServer bus exists")
+
+
+func _test_sandbox_ephemeral_save() -> void:
+	var real_sm := _new_test_save()
+	real_sm.add_coins(50)
+	var sb_sm := SaveManager.create_sandbox(real_sm.settings)
+	_assert(sb_sm.in_memory_only and sb_sm.unlock_all_override, "Sandbox SaveManager is in-memory and unlocks all items")
+	_assert(sb_sm.get_unlocked_abilities().size() == ItemCatalog.get_all_ids(ItemCatalog.Kind.ABILITY).size(), "Sandbox unlocks all 11 abilities")
+	_assert(sb_sm.get_unlocked_tactical_throwables().size() == ItemCatalog.get_all_ids(ItemCatalog.Kind.THROWABLE).size() - 1, "Sandbox unlocks all 7 tactical throwables")
+	sb_sm.add_coins(9999)
+	sb_sm.record_endless_run(42, 30)
+	var reloaded_real := SaveManager.new(real_sm.save_path)
+	_assert(reloaded_real.rope_coins == 50 and reloaded_real.endless_best_round == 0, "Sandbox coins & records never pollute real save file")
 
 
 func _test_ai_personalities_and_brain() -> void:

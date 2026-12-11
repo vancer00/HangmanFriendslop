@@ -10,6 +10,7 @@ signal closed
 var _save_manager: SaveManager
 var _retro_chk: CheckButton
 var _blood_chk: CheckButton
+var _dev_chk: CheckButton
 var _fov_lbl: Label
 var _fov_slider: HSlider
 var _sens_lbl: Label
@@ -35,7 +36,7 @@ func _build_ui() -> void:
 	sb.set_border_width_all(2)
 	sb.set_content_margin_all(18)
 	add_theme_stylebox_override("panel", sb)
-	custom_minimum_size = Vector2(460, 440)
+	custom_minimum_size = Vector2(460, 480)
 
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 10)
@@ -57,6 +58,11 @@ func _build_ui() -> void:
 	_blood_chk.text = "Gritty Blood Splatter"
 	_blood_chk.toggled.connect(func(on: bool): _set_setting("blood_enabled", on))
 	v.add_child(_blood_chk)
+
+	_dev_chk = CheckButton.new()
+	_dev_chk.text = "Developer / Testing Sandbox Tools"
+	_dev_chk.toggled.connect(func(on: bool): _set_setting("dev_tools_enabled", on))
+	v.add_child(_dev_chk)
 
 	_fov_lbl = Label.new()
 	v.add_child(_fov_lbl)
@@ -123,6 +129,7 @@ func refresh_from_save() -> void:
 	var st := _save_manager.settings
 	_retro_chk.set_pressed_no_signal(bool(st.get("retro_shader", true)))
 	_blood_chk.set_pressed_no_signal(bool(st.get("blood_enabled", true)))
+	_dev_chk.set_pressed_no_signal(bool(st.get("dev_tools_enabled", false)))
 
 	var fov_v := float(st.get("fov", 72.0))
 	_fov_slider.set_value_no_signal(fov_v)

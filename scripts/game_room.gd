@@ -16,6 +16,8 @@ const HAND_REST_POS := Vector3(0.28, -0.22, -0.45)
 var driver: LocalMatchDriver
 var controller: MatchController
 var local_seat_index: int = 0
+var is_sandbox_match: bool = false
+var _active_save_manager: SaveManager
 var camera: SeatedCamera
 var local_hitbox: StaticBody3D
 var hand_mount: Node3D
@@ -78,7 +80,9 @@ func _ready() -> void:
 	_build_human_camera_and_hitbox()
 	_build_hud()
 
-	driver = LocalMatchDriver.new(GameSession.save_manager)
+	is_sandbox_match = GameSession.launch_sandbox
+	_active_save_manager = SaveManager.create_sandbox(GameSession.save_manager.settings) if is_sandbox_match else GameSession.save_manager
+	driver = LocalMatchDriver.new(_active_save_manager)
 	controller = driver.controller
 	_connect_controller_signals()
 
@@ -579,11 +583,13 @@ func _sync_all_views() -> void:
 
 	var local_seat := st.get_seat(local_seat_index)
 	var streak := local_seat.correct_streak if local_seat else 0
-	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
+	var sandbox_prefix := "[SANDBOX] " if is_sandbox_match else ""
+	var mode_tag := "%sENDLESS R%d (Streak %d)" % [sandbox_prefix, st.round_number, streak] if st.mode == GameState.Mode.ENDLESS else "%sSTANDARD R%d" % [sandbox_prefix, st.round_number]
 	var active := st.get_active_seat()
 	var t_rem := st.solve_timer if st.phase == GameState.Phase.WORD_SOLVE_PHASE else st.letter_timer
+	var coins_display := _active_save_manager.rope_coins if _active_save_manager != null else GameSession.save_manager.rope_coins
 	_status_label.text = "%s | Lives: %d | Coins: %d | Turn: %s (%.0fs)" % [
-		mode_tag, local_seat.lives if local_seat else 0, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
+		mode_tag, local_seat.lives if local_seat else 0, coins_display, active.display_name if active else "", ceilf(t_rem)
 	]
 
 
@@ -784,11 +790,13 @@ func _sync_timer_labels() -> void:
 	var st := controller.state
 	var local_seat := st.get_seat(local_seat_index)
 	var streak := local_seat.correct_streak if local_seat else 0
-	var mode_tag := "ENDLESS R%d (Streak %d)" % [st.round_number, streak] if st.mode == GameState.Mode.ENDLESS else "STANDARD R%d" % st.round_number
+	var sandbox_prefix := "[SANDBOX] " if is_sandbox_match else ""
+	var mode_tag := "%sENDLESS R%d (Streak %d)" % [sandbox_prefix, st.round_number, streak] if st.mode == GameState.Mode.ENDLESS else "%sSTANDARD R%d" % [sandbox_prefix, st.round_number]
 	var active := st.get_active_seat()
 	var t_rem := st.solve_timer if st.phase == GameState.Phase.WORD_SOLVE_PHASE else st.letter_timer
+	var coins_display := _active_save_manager.rope_coins if _active_save_manager != null else GameSession.save_manager.rope_coins
 	_status_label.text = "%s | Lives: %d | Coins: %d | Turn: %s (%.0fs)" % [
-		mode_tag, local_seat.lives if local_seat else 0, GameSession.save_manager.rope_coins, active.display_name if active else "", ceilf(t_rem)
+		mode_tag, local_seat.lives if local_seat else 0, coins_display, active.display_name if active else "", ceilf(t_rem)
 	]
 	if _solve_panel.visible:
 		_solve_word_label.text = st.get_masked_display()
@@ -1391,7 +1399,7 @@ func _rebuild_legend_content() -> void:
 		lbl.add_theme_color_override("font_color", Color(0.88, 0.85, 0.78))
 		_legend_content.add_child(lbl)
 
-	var sm := GameSession.save_manager
+	var sm := _active_save_manager if _active_save_manager != null else GameSession.save_manager
 	_add_legend_section("ABILITY ITEMS (Left Tray)")
 	for id in ItemCatalog.get_all_ids(ItemCatalog.Kind.ABILITY):
 		_add_legend_item_row(id, sm)

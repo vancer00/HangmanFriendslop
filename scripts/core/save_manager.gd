@@ -7,6 +7,8 @@ extends RefCounted
 const DEFAULT_SAVE_PATH := "user://save_data.json"
 
 var save_path: String = DEFAULT_SAVE_PATH
+var in_memory_only: bool = false
+var unlock_all_override: bool = false
 var rope_coins: int = 0
 var unlocked_items: Array[String] = []
 var endless_best_round: int = 0
@@ -19,12 +21,23 @@ var settings: Dictionary = {
 	"music_volume": 0.6,
 	"retro_shader": true,
 	"blood_enabled": true,
+	"dev_tools_enabled": false,
 }
 
 
-func _init(p_path: String = DEFAULT_SAVE_PATH) -> void:
+func _init(p_path: String = DEFAULT_SAVE_PATH, p_in_memory_only: bool = false) -> void:
 	save_path = p_path
-	load_data()
+	in_memory_only = p_in_memory_only
+	if not in_memory_only:
+		load_data()
+
+
+static func create_sandbox(base_settings: Dictionary = {}) -> SaveManager:
+	var sm := SaveManager.new("", true)
+	sm.unlock_all_override = true
+	for k in base_settings.keys():
+		sm.settings[k] = base_settings[k]
+	return sm
 
 
 func load_data() -> void:
@@ -51,6 +64,8 @@ func load_data() -> void:
 
 
 func save_data() -> void:
+	if in_memory_only or save_path.is_empty():
+		return
 	var payload := {
 		"rope_coins": rope_coins,
 		"unlocked_items": unlocked_items,
@@ -74,7 +89,7 @@ func is_unlocked(item_id: String) -> bool:
 	var item := ItemCatalog.get_item(item_id)
 	if item.is_empty():
 		return false
-	if item.get("starter", false):
+	if unlock_all_override or item.get("starter", false):
 		return true
 	return unlocked_items.has(item_id)
 
