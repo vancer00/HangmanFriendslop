@@ -13,6 +13,7 @@ var sfx: SfxLibrary
 var launch_mode: int = GameState.Mode.STANDARD
 var launch_ai_count: int = 1
 var launch_starting_lives: int = 3
+var launch_sandbox: bool = false
 
 
 func _ready() -> void:
