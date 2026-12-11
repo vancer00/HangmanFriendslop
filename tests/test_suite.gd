@@ -48,6 +48,40 @@ func _test_word_bank_and_spaces() -> void:
 	var counts := WordBank.get_all_counts()
 	_assert(int(counts["total"]) >= 500, "WordBank should have >= 500 entries, got %d" % int(counts["total"]))
 
+	# Integrity assertions: unique normalized words, valid chars, clean clues, tier min lengths
+	var tier_pools := {
+		2: {"entries": WordBank.TIER_2_WORDS, "min_len": 5},
+		3: {"entries": WordBank.TIER_3_WORDS, "min_len": 6},
+		4: {"entries": WordBank.TIER_4_WORDS, "min_len": 9},
+	}
+	var seen_words: Dictionary = {}
+	var dup_count := 0
+	var bad_entry_count := 0
+	var draft_clue_count := 0
+	var short_word_count := 0
+	for tier in tier_pools.keys():
+		var entries: Array[Dictionary] = tier_pools[tier]["entries"]
+		var min_len: int = tier_pools[tier]["min_len"]
+		for entry in entries:
+			var raw_w := String(entry.get("word", ""))
+			var norm_w := GameState.normalize_phrase(raw_w)
+			var cat := String(entry.get("category", "")).strip_edges()
+			var clue := String(entry.get("clue", "")).strip_edges()
+			if raw_w != norm_w or norm_w.is_empty() or cat.is_empty() or clue.is_empty():
+				bad_entry_count += 1
+			if seen_words.has(norm_w):
+				dup_count += 1
+			else:
+				seen_words[norm_w] = tier
+			if clue.contains("Wait—") or clue.contains("TODO") or clue.contains("FIXME"):
+				draft_clue_count += 1
+			if norm_w.length() < min_len:
+				short_word_count += 1
+	_assert(dup_count == 0, "WordBank has 0 duplicate words (found %d)" % dup_count)
+	_assert(bad_entry_count == 0, "WordBank has 0 malformed/empty entries (found %d)" % bad_entry_count)
+	_assert(draft_clue_count == 0, "WordBank has 0 draft clues (found %d)" % draft_clue_count)
+	_assert(short_word_count == 0, "WordBank meets tier min-length rules (found %d short)" % short_word_count)
+
 	var wb := WordBank.new()
 	var w2 := wb.pick_word(2)
 	var w3 := wb.pick_word(3)
