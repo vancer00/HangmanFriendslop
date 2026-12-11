@@ -10,6 +10,8 @@ const ROWS := ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
 
 var _keys: Dictionary = {} # "A" -> { body, mesh, mat, base_y, label, state }
 var _hovered_key: String = ""
+var _ink_overlay: Node3D
+var is_inked: bool = false
 
 
 func _ready() -> void:
@@ -45,6 +47,39 @@ func _build_board() -> void:
 			var ch := row_str[c_idx]
 			var pos := Vector3(row_offset_x + c_idx * key_spacing_x, 0.025, start_z + r_idx * key_spacing_z)
 			_create_key(ch, pos)
+
+	_build_ink_overlay()
+
+
+func _build_ink_overlay() -> void:
+	_ink_overlay = Node3D.new()
+	_ink_overlay.visible = false
+	add_child(_ink_overlay)
+
+	var splat_tex := DungeonTextures.get_splat_texture(Color(0.03, 0.03, 0.05, 1.0))
+	var splat_mat := StandardMaterial3D.new()
+	splat_mat.albedo_texture = splat_tex
+	splat_mat.albedo_color = Color(0.04, 0.04, 0.07, 0.98)
+	splat_mat.roughness = 0.18
+	splat_mat.metallic = 0.1
+	splat_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+	# Thick glossy ink splatters draped across all 3 QWERTY rows (non-colliding so clicks pass through)
+	var blobs := [
+		{"pos": Vector3(-0.22, 0.042, -0.02), "size": Vector2(0.30, 0.23), "rot": 12.0},
+		{"pos": Vector3(0.02, 0.044, 0.01), "size": Vector2(0.34, 0.25), "rot": -18.0},
+		{"pos": Vector3(0.24, 0.043, -0.01), "size": Vector2(0.28, 0.22), "rot": 34.0},
+		{"pos": Vector3(-0.08, 0.045, 0.05), "size": Vector2(0.24, 0.18), "rot": -42.0},
+	]
+	for b in blobs:
+		var q := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		qm.size = b["size"]
+		q.mesh = qm
+		q.position = b["pos"]
+		q.rotation_degrees = Vector3(-90.0, b["rot"], 0.0)
+		q.material_override = splat_mat
+		_ink_overlay.add_child(q)
 
 
 func _create_key(letter: String, pos: Vector3) -> void:
@@ -102,11 +137,22 @@ func press_key_visual(letter: String) -> void:
 		_keys[letter]["press_anim"] = 1.0
 
 
-func sync_with_state(state: GameState) -> void:
+func sync_with_state(state: GameState, inked: bool = false) -> void:
+	is_inked = inked
+	if _ink_overlay != null:
+		_ink_overlay.visible = inked
+
 	for letter in _keys.keys():
 		var k: Dictionary = _keys[letter]
 		var mat: StandardMaterial3D = k["mat"]
 		var lbl: Label3D = k["label"]
+		if inked:
+			k["state"] = "inked"
+			mat.albedo_color = Color(0.05, 0.05, 0.07)
+			lbl.visible = false
+			continue
+
+		lbl.visible = true
 		if state.glued_letters.has(letter):
 			k["state"] = "glued"
 			mat.albedo_color = Color(0.92, 0.52, 0.12)
@@ -137,7 +183,7 @@ func _process(delta: float) -> void:
 		var target_y := base_y
 		if k["state"] == "miss" or k["state"] == "glued":
 			target_y = base_y - 0.008
-		elif letter == _hovered_key and k["state"] == "unused":
+		elif letter == _hovered_key and (k["state"] == "unused" or k["state"] == "inked"):
 			target_y = base_y + 0.006
 		target_y -= anim * 0.012
 		body.position.y = lerpf(body.position.y, target_y, clampf(delta * 18.0, 0.0, 1.0))
