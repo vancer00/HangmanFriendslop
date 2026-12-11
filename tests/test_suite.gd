@@ -293,6 +293,22 @@ func _test_save_and_store() -> void:
 	_assert(sm.get_unlocked_tactical_throwables().has("frying_pan"), "Unlocked throwable appears in pool")
 	_assert(not sm.purchase_item("cinderblock"), "Cannot afford Cinderblock (180 coins)")
 
+	# Verify audio/FOV settings persistence and AudioServer bus layout
+	sm.settings["sfx_volume"] = 0.45
+	sm.settings["music_volume"] = 0.35
+	sm.settings["fov"] = 84.0
+	sm.save_data()
+	var sm_reloaded := SaveManager.new(sm.save_path)
+	_assert(is_equal_approx(float(sm_reloaded.settings.get("sfx_volume", 0.0)), 0.45), "sfx_volume persists")
+	_assert(is_equal_approx(float(sm_reloaded.settings.get("music_volume", 0.0)), 0.35), "music_volume persists")
+	_assert(is_equal_approx(float(sm_reloaded.settings.get("fov", 0.0)), 84.0), "fov persists")
+
+	var gs_script := load("res://scripts/core/game_session.gd")
+	gs_script.ensure_audio_buses()
+	_assert(AudioServer.get_bus_index("SFX") != -1, "SFX AudioServer bus exists")
+	_assert(AudioServer.get_bus_index("Music") != -1, "Music AudioServer bus exists")
+	_assert(AudioServer.get_bus_index("Voice") != -1, "Voice AudioServer bus exists")
+
 
 func _test_ai_personalities_and_brain() -> void:
 	var rng := RandomNumberGenerator.new()
