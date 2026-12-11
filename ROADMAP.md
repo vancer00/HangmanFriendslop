@@ -1,7 +1,7 @@
 # Hangman: Friendslop Dungeon — Product & Engineering Roadmap
 
-**Current Version:** `v0.1` (Solo MVP — Godot 4.4.1, Forward Plus, Jolt Physics, Windows Desktop)  
-**Primary Focus:** **Solo Polish & Content First (`v0.2` → `v0.5`)**, shipping Windows + macOS friend-share builds early, and building tactile feel, memorable AI rivals, hybrid lo-fi PS1 presentation, spatial audio, roguelike Endless replayability, and rich Black Market progression before tackling Online Friendslop Multiplayer (`v0.6+`).
+**Current Version:** `v0.2.0` (Solo Core Feel & macOS Friend-Share Release — Godot 4.4.1, Forward Plus, Jolt Physics)  
+**Primary Focus:** **Solo Polish & Content First (`v0.2.5` → `v0.5`)**, starting with an in-game QA / Testing Sandbox (`v0.2.5`) to make verifying every item, debuff, and future feature instant, followed by AI/spatial audio, hybrid lo-fi PS1 visuals, roguelike Endless replayability, and rich Black Market progression before tackling Online Friendslop Multiplayer (`v0.6+`).
 
 ---
 
@@ -23,12 +23,13 @@
 ## Milestone Overview
 
 ```
-v0.1 (Current MVP)
- └─► v0.2: Core Feel, Half-Wired Mechanics & Pacing
-      └─► v0.3: AI Overhaul, Expanded Cast & Spatial Audio/Voices
-           └─► v0.4: Hybrid PS1 Visuals & 3D Dungeon Hub
-                └─► v0.5: Supercharged Endless, Wave 2 Content, Word Packs & Cosmetics
-                     └─► v0.6+ (Horizon): Online Friendslop Multiplayer
+v0.1 (Solo MVP)
+ └─► v0.2 (Shipped): Core Feel, Half-Wired Mechanics & macOS Export
+      └─► v0.2.5: In-Game QA / Sandbox Testing Tools
+           └─► v0.3: AI Overhaul, Expanded Cast & Spatial Audio/Voices
+                └─► v0.4: Hybrid PS1 Visuals & 3D Dungeon Hub
+                     └─► v0.5: Supercharged Endless, Wave 2 Content, Word Packs & Cosmetics
+                          └─► v0.6+ (Horizon): Online Friendslop Multiplayer
 ```
 
 *(Sequencing note: audio and `.glb`/3D Black Market pipelines are built in `v0.3–v0.4` before Wave 2 items, cosmetics, and final mask polish in `v0.5` so new content is only authored once.)*
@@ -46,7 +47,7 @@ Every solo milestone must preserve the clean boundary designed for Phase 2 `Netw
 
 ---
 
-## Milestone `v0.2` — Core Feel, Half-Wired Mechanics & Pacing
+## Milestone `v0.2` — Core Feel, Half-Wired Mechanics & Pacing *(Shipped as `v0.2.0`)*
 
 **Goal:** Make every turn, throw, debuff, and pit drop feel punchy, readable, and complete using the existing rulebook before layering on new content or assets.
 
@@ -84,7 +85,34 @@ Every solo milestone must preserve the clean boundary designed for Phase 2 `Netw
 - [ ] All 11 abilities and 8 throwables produce unmistakable visual & gameplay feedback on both Human and AI seats (specifically verifying Ink Bomb occlusion on human board).
 - [ ] Round endings play a full pit-drop / candle-snuff dramatic beat before the Next Round modal appears.
 - [ ] Zero draft clues or duplicate words remain in `word_bank.gd` (add an automated assertion in `test_suite.gd`).
-- [ ] `tests/test_suite.gd` and `tests/verify_scenes.gd` pass cleanly headless; Windows `.exe` and macOS Universal `.app` both export cleanly and are smoke-tested (including mouse capture, Metal lighting, and Retina UI scaling on a friend's Mac).
+- [x] `tests/test_suite.gd` and `tests/verify_scenes.gd` pass cleanly headless; Windows `.exe` and macOS Universal `.app` both export cleanly and are smoke-tested (including mouse capture, Metal lighting, and Retina UI scaling on a friend's Mac).
+
+---
+
+## Milestone `v0.2.5` — In-Game QA / Sandbox Testing Tools
+
+**Goal:** Eliminate RNG bottlenecks during manual playtesting by adding an isolated, opt-in **Testing Sandbox** mode with a data-driven right-docked `F1` drawer and `F2` repeat hotkey that execute real `MatchController` commands and physical throws on demand.
+
+### 1. Opt-In Access & Strict Save Isolation
+- **Settings Toggle (`scripts/core/save_manager.gd`, `scripts/ui/settings_panel.gd`):** Add `dev_tools_enabled` (default `false`) so friends' Main Menu stays clean unless enabled.
+- **Ephemeral Sandbox `SaveManager` (`scripts/core/save_manager.gd`):** In-memory-only mode where all `ItemCatalog` items are unlocked and `save_data()` is a strict no-op, ensuring zero pollution of `user://save_data.json` or the Black Market Store.
+- **Main Menu Sandbox Launcher (`scripts/ui/main_menu.gd`, `scripts/core/game_session.gd`):** Visible only when `dev_tools_enabled` is ON; launches Standard or Endless Sandbox (1–3 AIs, defaulting to 3) with a `[SANDBOX]` HUD tag.
+
+### 2. Sandbox Engine Hooks (`MatchController` & `GameRoom`)
+- Grant/clear abilities & throwables on any seat; force any AI rival to execute any ability through real `ItemEffects` + signals without hijacking the active turn (except `Brass Bell`, which advances the turn); force any AI rival to launch real physical `ThrowableProp` projectiles at any target.
+- Direct state setters: secret word override & "Leave 1 Letter", limbs `0–6` (instant Pit Drop), Double Trouble toggle, clear glued keys, per-seat `+1/-1 Life`, `Kill`, `Revive`, `Set Active Turn`, `Clear Debuffs`, Endless wave jumps (`W1/W3/W6`) + `+10 Streak`, `Freeze Timers`, and `Pause AI Auto-Turns` + `Step AI Turn`.
+
+### 3. Right-Docked `F1` Testing Drawer & `F2` Repeat Hotkey
+- **Right-Docked Side Panel (`scripts/ui/sandbox_drawer.gd`):** ~440px wide so the 3D table, ragdoll, and rivals remain visible; auto-pauses turn timers and suppresses gameplay key shortcuts while open; `Auto-Close on Trigger` option.
+- **Tab 1 — Items & AI Attacks:** Fully data-driven from `ItemCatalog` (automatically supports future `v0.5` Wave 2 items).
+- **Tab 2 — Match & State:** Word inspector/setter, limb/life/turn/timer/AI controls, Endless wave jumps.
+- **Tab 3 — One-Click Scenarios + `F2` Repeat:** One-click presets (*AI Ink Bombs Me + Give Brass Bell*, *5 Limbs + Double Trouble Panic*, *Tomato + Confetti Chaos*, *Frying Pan Disarm*, *Voodoo + Cinderblock Lock*, *Target Betrayal*, *Dead Rival Next-Round Check*) and `F2` to re-fire the last action/scenario live in first-person.
+
+### `v0.2.5` Verification Criteria
+- [ ] Sandbox save isolation verified in `tests/test_suite.gd` (all items unlocked in-memory, zero writes to real save file).
+- [ ] All `MatchController` sandbox hooks (forced AI abilities keeping active turn, Brass Bell turn skip, limbs, word override) verified in `tests/test_suite.gd`.
+- [ ] `F1` drawer opens/closes cleanly only in Sandbox mode without leaking `A–Z` keypresses or breaking mouse capture, and `F2` repeats the last triggered action in first-person.
+- [ ] Windows `.exe` and macOS Universal `.zip` export cleanly with headless CI green.
 
 ---
 
