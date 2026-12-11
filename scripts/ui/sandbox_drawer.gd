@@ -14,6 +14,8 @@ var tabs: TabContainer
 
 var _auto_close_chk: CheckButton
 var _feedback_label: Label
+var last_action_label: String = ""
+var _last_action_cb: Callable = Callable()
 
 # Tab 1: Items & AI Attacks
 var _target_seat_opt: OptionButton
@@ -88,6 +90,7 @@ func _build_ui() -> void:
 
 	_build_items_ai_tab()
 	_build_match_state_tab()
+	_build_scenarios_tab()
 
 
 func _build_items_ai_tab() -> void:
@@ -202,7 +205,7 @@ func _build_items_ai_tab() -> void:
 				if _room.sandbox_force_ai_throw(actor, item_id, ttype, target):
 					_set_feedback("Fired %s from Seat %d." % [info.get("name", item_id), actor])
 			cb.call()
-			action_recorded.emit(label, cb)
+			_record_action(label, cb)
 			_maybe_auto_close()
 		)
 		fai_th_grid.add_child(btn)
@@ -228,7 +231,7 @@ func _build_items_ai_tab() -> void:
 					_set_feedback("Blocked: " + String(res.get("reason", "Failed")))
 				refresh_state()
 			cb.call()
-			action_recorded.emit(label, cb)
+			_record_action(label, cb)
 			_maybe_auto_close()
 		)
 		fai_ab_grid.add_child(btn)
@@ -539,3 +542,167 @@ func _set_feedback(text: String) -> void:
 func _maybe_auto_close() -> void:
 	if _auto_close_chk != null and _auto_close_chk.button_pressed:
 		close_requested.emit()
+
+
+func _record_action(label: String, cb: Callable) -> void:
+	last_action_label = label
+	_last_action_cb = cb
+	action_recorded.emit(label, cb)
+
+
+func repeat_last_action() -> String:
+	if not _last_action_cb.is_valid():
+		return ""
+	_last_action_cb.call()
+	_set_feedback("Repeated [F2]: %s" % last_action_label)
+	return last_action_label
+
+
+func _find_alive_ai_seat() -> int:
+	if _controller == null or _controller.state == null:
+		return 1
+	var preferred := _get_selected_actor_seat()
+	var ps := _controller.state.get_seat(preferred)
+	if ps != null and not ps.is_human and ps.alive:
+		return preferred
+	for s in _controller.state.seats:
+		if not s.is_human and s.alive:
+			return s.seat_index
+	# Revive Seat 1 if all AIs are dead so scenarios never fail
+	for s in _controller.state.seats:
+		if not s.is_human:
+			_controller.sandbox_revive_seat(s.seat_index, 3)
+			return s.seat_index
+	return 1
+
+
+func _build_scenarios_tab() -> void:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Scenarios"
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tabs.add_child(scroll)
+
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 8)
+	scroll.add_child(v)
+
+	_add_section_header(v, "ONE-CLICK QA SCENARIOS (F2 Repeats Last)")
+
+	_add_scenario_btn(v, "AI Ink Bombs Me + Give Brass Bell",
+		"Inks your 3D board & slate, puts Brass Bell on your tray, and sets your turn.",
+		func():
+			var me := _controller.local_seat_index
+			var ai := _find_alive_ai_seat()
+			_controller.sandbox_set_active_turn(me)
+			_controller.sandbox_grant_ability(me, "brass_bell")
+			_controller.sandbox_force_ability(ai, "ink_bomb", me)
+			_room.sandbox_sync_ui()
+			refresh_state()
+			_set_feedback("Scenario: AI Ink Bombed you + Brass Bell ready on tray!")
+	)
+
+	_add_scenario_btn(v, "5 Limbs + Double Trouble Panic",
+		"Sets gallows to 5/6 limbs (unlocking clue & high-tension pulse) + crimson Double Trouble.",
+		func():
+			var me := _controller.local_seat_index
+			_controller.sandbox_set_active_turn(me)
+			_controller.sandbox_set_limbs(5)
+			if not _controller.state.double_trouble_active:
+				_controller.sandbox_toggle_double_trouble()
+			_room.sandbox_sync_ui()
+			refresh_state()
+			_set_feedback("Scenario: 5/6 limbs + Double Trouble active!")
+	)
+
+	_add_scenario_btn(v, "Screen Splat Chaos (Tomato + Confetti)",
+		"AI launches both a Rotten Tomato and a Confetti Bomb straight at you.",
+		func():
+			var me := _controller.local_seat_index
+			var ai := _find_alive_ai_seat()
+			_room.sandbox_force_ai_throw(ai, "rotten_tomato", "opponent", me)
+			_room.sandbox_force_ai_throw(ai, "confetti_bomb", "opponent", me)
+			_set_feedback("Scenario: Incoming Tomato + Confetti Bomb!")
+	)
+
+	_add_scenario_btn(v, "Frying Pan Disarm Setup (You Throw)",
+		"Puts a Cast-Iron Frying Pan on your rack and stacks abilities on the AI to knock off.",
+		func():
+			var me := _controller.local_seat_index
+			var ai := _find_alive_ai_seat()
+			_controller.sandbox_grant_throwable(me, "frying_pan")
+			_controller.sandbox_grant_ability(ai, "duct_tape")
+			_controller.sandbox_grant_ability(ai, "brass_bell")
+			_room.sandbox_sync_ui()
+			refresh_state()
+			_set_feedback("Scenario: Grab Frying Pan on right rack & clang Seat %d!" % ai)
+	)
+
+	_add_scenario_btn(v, "Voodoo Pin + Cinderblock Tray Lock",
+		"Silences and stuns your ability tray so you can verify seal overlays & blocked tooltips.",
+		func():
+			var me := _controller.local_seat_index
+			var ai := _find_alive_ai_seat()
+			_controller.sandbox_set_active_turn(me)
+			_controller.sandbox_grant_ability(me, "magnifying_glass")
+			_controller.sandbox_grant_ability(me, "duct_tape")
+			_controller.sandbox_force_ability(ai, "voodoo_pin", me)
+			_room.sandbox_force_ai_throw(ai, "cinderblock", "opponent", me)
+			_room.sandbox_sync_ui()
+			refresh_state()
+			_set_feedback("Scenario: Silenced + incoming Cinderblock stun!")
+	)
+
+	_add_scenario_btn(v, "Target Selection Betrayal (3 Rivals)",
+		"Ensures 2+ living rivals and jumps straight into TARGET_SELECT betrayal mode.",
+		func():
+			var me := _controller.local_seat_index
+			if _controller.sandbox_enter_target_select(me):
+				_room.sandbox_sync_ui()
+				refresh_state()
+				_set_feedback("Scenario: Click any living rival to take 1 life!")
+			else:
+				_set_feedback("Need at least 2 rival seats (launch Sandbox with 2–3 AIs).")
+	)
+
+	_add_scenario_btn(v, "Dead Rival Next-Round Check",
+		"Eliminates an AI seat and immediately starts the next round (verifies slumped pose).",
+		func():
+			var ai := _find_alive_ai_seat()
+			_controller.sandbox_kill_seat(ai)
+			_controller.start_next_round()
+			_room.sandbox_sync_ui()
+			refresh_state()
+			_set_feedback("Scenario: Seat %d eliminated — new round started!" % ai)
+	)
+
+
+func _add_scenario_btn(parent: Node, title: String, desc: String, cb: Callable) -> void:
+	var box := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.11, 0.14, 0.17, 0.9)
+	sb.border_color = Color(0.24, 0.45, 0.52)
+	sb.set_border_width_all(1)
+	sb.set_content_margin_all(8)
+	box.add_theme_stylebox_override("panel", sb)
+	parent.add_child(box)
+
+	var cv := VBoxContainer.new()
+	cv.add_theme_constant_override("separation", 4)
+	box.add_child(cv)
+
+	var btn := Button.new()
+	btn.text = title
+	btn.pressed.connect(func():
+		cb.call()
+		_record_action(title, cb)
+		_maybe_auto_close()
+	)
+	cv.add_child(btn)
+
+	var dlbl := Label.new()
+	dlbl.text = desc
+	dlbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dlbl.add_theme_font_size_override("font_size", 11)
+	dlbl.add_theme_color_override("font_color", Color(0.72, 0.78, 0.82))
+	cv.add_child(dlbl)

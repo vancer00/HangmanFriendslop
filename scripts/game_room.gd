@@ -75,6 +75,7 @@ var _pause_settings_panel: SettingsPanel
 var _legend_modal: PanelContainer
 var _legend_content: VBoxContainer
 var _sandbox_drawer: SandboxDrawer
+var _sandbox_hint_label: Label
 var _hud_canvas: CanvasLayer
 
 
@@ -101,7 +102,11 @@ func _ready() -> void:
 		_sandbox_drawer.visible = false
 		_sandbox_drawer.setup(self, controller)
 		_sandbox_drawer.close_requested.connect(func(): _set_sandbox_drawer_open(false))
+		_sandbox_drawer.action_recorded.connect(func(lbl: String, _cb: Callable):
+			_update_sandbox_hint(lbl)
+		)
 		_hud_canvas.add_child(_sandbox_drawer)
+		_update_sandbox_hint("")
 	GameSession.sfx.start_music(float(GameSession.save_manager.settings.get("music_volume", 0.6)))
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -335,6 +340,18 @@ func _build_hud() -> void:
 	_status_label.add_theme_font_size_override("font_size", 20)
 	_status_label.add_theme_color_override("font_color", Color(0.95, 0.9, 0.8))
 	canvas.add_child(_status_label)
+
+	if is_sandbox_match:
+		_sandbox_hint_label = Label.new()
+		_sandbox_hint_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		_sandbox_hint_label.offset_left = -460
+		_sandbox_hint_label.offset_right = -14
+		_sandbox_hint_label.offset_top = 42
+		_sandbox_hint_label.offset_bottom = 68
+		_sandbox_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		_sandbox_hint_label.add_theme_font_size_override("font_size", 13)
+		_sandbox_hint_label.add_theme_color_override("font_color", Color(0.42, 0.92, 0.98))
+		canvas.add_child(_sandbox_hint_label)
 
 	# Bottom-Left Event Log
 	_log_label = Label.new()
@@ -951,6 +968,13 @@ func _input(event: InputEvent) -> void:
 		if is_sandbox_match and event.keycode == KEY_F1 and not _paused:
 			_set_sandbox_drawer_open(not _sandbox_drawer_open)
 			return
+		if is_sandbox_match and event.keycode == KEY_F2 and not _paused and not _sandbox_drawer_open and not _round_modal.visible:
+			var repeated := _sandbox_drawer.repeat_last_action() if _sandbox_drawer != null else ""
+			if repeated.is_empty():
+				_on_log_message("[SANDBOX] No action recorded yet — trigger one in [F1] Drawer first.")
+			else:
+				_on_log_message("[SANDBOX F2] Repeated: %s" % repeated)
+			return
 		if _sandbox_drawer_open:
 			if event.keycode == KEY_ESCAPE:
 				_set_sandbox_drawer_open(false)
@@ -1430,6 +1454,9 @@ func _rebuild_legend_content() -> void:
 		"Space / Enter — Quick-advance Next Round after round summary",
 		"Esc — Pause / Resume",
 	]
+	if is_sandbox_match:
+		controls.append("F1 — Toggle Testing Sandbox Drawer (Items, AI Attacks, State & Scenarios)")
+		controls.append("F2 — Repeat Last Sandbox Action / Scenario in First-Person")
 	for line in controls:
 		var lbl := Label.new()
 		lbl.text = "• " + line
@@ -1574,6 +1601,15 @@ func _maybe_ai_realtime_throw() -> void:
 
 
 # === SANDBOX ROOM HELPERS ===
+
+func _update_sandbox_hint(last_label: String) -> void:
+	if _sandbox_hint_label == null:
+		return
+	if last_label.is_empty():
+		_sandbox_hint_label.text = "[F1] Testing Drawer  |  [F2] Repeat: (none)"
+	else:
+		_sandbox_hint_label.text = "[F1] Testing Drawer  |  [F2] Repeat: %s" % last_label
+
 
 func _set_sandbox_drawer_open(open: bool) -> void:
 	if not is_sandbox_match or _sandbox_drawer == null:

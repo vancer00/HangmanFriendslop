@@ -27,3 +27,4 @@ Because friend-share macOS builds (`HangmanFriendslop-macos.zip`) are unsigned r
 - **Standard Elimination:** Choose `1–3` AI opponents (drawn randomly from 5 distinct personalities) and `1–5` starting lives.
 - **Endless Mode:** Starts with 3 lives (no max cap), escalates from 1 AI up to 3 AIs as you survive waves, awards `+1` life on every 10-correct-guess streak, and carries over unused ability items across rounds.
 - **Black Market Store:** Spend Rope Coins to unlock 5 new Throwables and 6 new Ability Items into the Shared Table Pool.
+- **Testing Sandbox (Opt-In QA Tools):** Enable **Developer / Testing Sandbox Tools** in Settings to unlock the **Testing Sandbox** launcher on the Main Menu (isolated ephemeral save with all items unlocked—never modifies your real save). Press **`F1`** in-game to open the right-docked Testing Drawer (Items/AI Attacks, Match State, and One-Click Scenarios) and **`F2`** to repeat your last action or scenario live in first-person.
