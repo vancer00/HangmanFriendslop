@@ -356,6 +356,38 @@ func _sync_candles(lives: int) -> void:
 		candle.add_child(flame)
 
 
+func play_candle_snuff_vfx(lost_candle_index: int) -> void:
+	var idx := clampi(lost_candle_index, 0, 6)
+	var local_pos := Vector3(-0.36 + idx * 0.085, 0.96, -0.32)
+	var world_pos := to_global(local_pos)
+
+	var smoke := CPUParticles3D.new()
+	smoke.global_position = world_pos
+	smoke.emitting = true
+	smoke.one_shot = true
+	smoke.explosiveness = 0.65
+	smoke.amount = 16
+	smoke.lifetime = 1.4
+	smoke.direction = Vector3(0.0, 1.0, 0.0)
+	smoke.spread = 28.0
+	smoke.initial_velocity_min = 0.25
+	smoke.initial_velocity_max = 0.65
+	smoke.gravity = Vector3(0.0, 0.18, 0.0)
+
+	var sm := SphereMesh.new()
+	sm.radius = 0.028
+	sm.height = 0.056
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color(0.72, 0.72, 0.75, 0.55)
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.material = smat
+	smoke.mesh = sm
+
+	if get_tree() != null and get_tree().current_scene != null:
+		get_tree().current_scene.add_child(smoke)
+		get_tree().create_timer(1.8).timeout.connect(smoke.queue_free)
+
+
 func _sync_ability_tray(seat: GameState.PlayerSeat, _state: GameState) -> void:
 	for i in _ability_slots.size():
 		for child in _ability_slots[i].get_children():
