@@ -15,8 +15,9 @@ void fragment() {
 	if (enabled) {
 		// Subtle PS1-inspired color quantization
 		col.rgb = floor(col.rgb * color_steps + 0.5) / color_steps;
-		// Subtle film grain
-		float g = (rand(SCREEN_UV * vec2(1280.0, 720.0) + fract(TIME * 17.3)) - 0.5) * grain_strength;
+		// Subtle film grain scaled dynamically to actual viewport / Retina pixel resolution
+		vec2 screen_px = floor(SCREEN_UV / SCREEN_PIXEL_SIZE);
+		float g = (rand(screen_px + fract(TIME * 17.3)) - 0.5) * grain_strength;
 		col.rgb += vec3(g);
 		// Moody dungeon vignette
 		float dist = distance(SCREEN_UV, vec2(0.5));

@@ -35,6 +35,8 @@ var _pending_superglue: bool = false
 var _cold_gamble_typing: bool = false
 var _typed_phrase: String = ""
 var _paused: bool = false
+var _rmb_zoom_held: bool = false
+var _shift_zoom_held: bool = false
 var _round_beat_timer: float = 0.0
 var _pending_modal_text: String = ""
 var _pending_modal_is_match_over: bool = false
@@ -517,6 +519,10 @@ func _on_round_started(_r: int) -> void:
 	_typed_phrase = ""
 	_pending_ability_target = ""
 	_pending_superglue = false
+	_rmb_zoom_held = false
+	_shift_zoom_held = false
+	if camera != null:
+		camera.is_zooming = false
 	_drop_held_throwable()
 	_clear_screen_splats()
 	_rebuild_tables_and_ais()
@@ -612,6 +618,10 @@ func _on_round_ended(summary: String, loser_seat: int, solver_seat: int) -> void
 	_cold_gamble_typing = false
 	_pending_ability_target = ""
 	_pending_superglue = false
+	_rmb_zoom_held = false
+	_shift_zoom_held = false
+	if camera != null:
+		camera.is_zooming = false
 	_drop_held_throwable()
 	_sync_all_views()
 
@@ -756,7 +766,7 @@ func _update_hover_raycast() -> void:
 			if htt == "ragdoll" or (htt == "opponent" and int(hcol.get_meta("seat_index", -1)) != local_seat_index):
 				aim_target = true
 		_set_crosshair_state("target" if aim_target else "holding")
-		_hover_label.text = "[LMB] Throw %s  |  [RMB] Put Back" % name
+		_hover_label.text = "[LMB] Throw %s  |  [RMB / Shift] Put Back" % name
 		return
 
 	if not _pending_ability_target.is_empty():
@@ -825,6 +835,20 @@ func _raycast_center(max_dist: float, mask: int) -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and not event.echo:
+		if event.keycode == KEY_SHIFT:
+			if event.pressed:
+				if not _paused and not _round_modal.visible and _round_beat_timer <= 0.0:
+					if not _held_throwable.is_empty():
+						_drop_held_throwable()
+					elif not _is_typing_solve():
+						_shift_zoom_held = true
+						camera.is_zooming = _rmb_zoom_held or _shift_zoom_held
+			else:
+				_shift_zoom_held = false
+				camera.is_zooming = _rmb_zoom_held or _shift_zoom_held
+			return
+
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
 			_toggle_pause()
@@ -853,7 +877,8 @@ func _input(event: InputEvent) -> void:
 			if event.pressed and not _held_throwable.is_empty():
 				_drop_held_throwable()
 			else:
-				camera.is_zooming = event.pressed
+				_rmb_zoom_held = event.pressed
+				camera.is_zooming = _rmb_zoom_held or _shift_zoom_held
 		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -861,9 +886,14 @@ func _input(event: InputEvent) -> void:
 			_handle_left_click()
 
 
+func _is_typing_solve() -> bool:
+	var st := controller.state
+	return _cold_gamble_typing or (st.phase == GameState.Phase.WORD_SOLVE_PHASE and st.turn_index == local_seat_index)
+
+
 func _handle_key_press(ev: InputEventKey) -> void:
 	var st := controller.state
-	var typing_solve := _cold_gamble_typing or (st.phase == GameState.Phase.WORD_SOLVE_PHASE and st.turn_index == local_seat_index)
+	var typing_solve := _is_typing_solve()
 
 	if typing_solve:
 		if ev.keycode == KEY_TAB:
@@ -1245,6 +1275,11 @@ func _on_pass_or_cancel_solve() -> void:
 func _toggle_pause() -> void:
 	_paused = not _paused
 	_pause_modal.visible = _paused
+	if _paused:
+		_rmb_zoom_held = false
+		_shift_zoom_held = false
+		if camera != null:
+			camera.is_zooming = false
 	if _paused or _round_modal.visible:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	else:

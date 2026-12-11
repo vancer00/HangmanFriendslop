@@ -1,17 +1,27 @@
 # Hangman: Friendslop Dungeon
 
-A native Windows desktop first-person 3D "friendslop" Hangman game built in **Godot 4.4.1**.
+A native Windows & macOS desktop first-person 3D "friendslop" Hangman game built in **Godot 4.4.1**.
 
 ## How to Play
-- **Launch:** Double-click `build/HangmanFriendslop.exe` or `PlayHangman.bat`!
-- **Mouse Look:** Look around your circular dungeon table (`±115°` yaw so you can see all 3 rival seats and up at the dangling ragdoll). Hold **Right-Click** to zoom/inspect.
+- **Launch (Windows):** Double-click `build/HangmanFriendslop.exe` or `PlayHangman.bat`!
+- **Mouse Look:** Look around your circular dungeon table (`±115°` yaw so you can see all 3 rival seats and up at the dangling ragdoll). Hold **Right-Click** or **Shift** to zoom/inspect (trackpad-friendly).
 - **Guessing Letters:** Click any 3D key on your tabletop QWERTY board **or** type `A–Z` directly on your keyboard.
-- **Cold Gamble:** Before any letter has been guessed in the round, click the glowing brass **Cold Gamble Lever** (or press `G`) to type a whole-word guess (`+2` limbs if wrong).
-- **10-Second Word Solve:** After any correct letter guess, type `A–Z` and `Space` directly (`Enter` to submit, `Tab` or click `PASS` to skip safely).
+- **Cold Gamble:** Before any letter has been guessed in the round, click the glowing brass **Cold Gamble Lever** (or press `G`) to type a whole-word guess (`+2` limbs if wrong). Press `Tab` or empty `Enter` to cancel.
+- **10-Second Word Solve:** After any correct letter guess, type `A–Z` and `Space` directly (`Enter` to submit, `Tab` or empty `Enter` to pass safely).
 - **Abilities & Throwables:**
   - Click any **Ability Item** on your left tray to activate it (including ringing **Brass Bell** during an AI's turn!).
-  - Click any **Throwable** on your right rack (or your unlimited **Squeaky Hammer**) to grab it, aim at a rival or the hanging stickperson ragdoll, and **Left-Click** to throw (`Right-Click` to put back).
+  - Click any **Throwable** on your right rack (or your unlimited **Squeaky Hammer**) to grab it, aim at a rival or the hanging stickperson ragdoll, and **Left-Click** to throw (**Right-Click** or **Shift** to put back).
 - **Pause:** Press `Esc`.
+
+## Playing on macOS (Friend-Share Builds)
+Because friend-share macOS builds (`HangmanFriendslop-macos.zip`) are unsigned rather than notarized through an Apple Developer storefront account, macOS Gatekeeper may show an "unidentified developer" or "damaged" warning on first launch:
+1. Unzip `HangmanFriendslop-macos.zip` to extract `HangmanFriendslop.app`.
+2. Open **Terminal** in the folder containing the app and clear the download quarantine flag once:
+   ```bash
+   xattr -cr HangmanFriendslop.app
+   ```
+3. Double-click `HangmanFriendslop.app` (or **Right-Click → Open**) to play.
+4. On a MacBook trackpad, hold **Shift** to Zoom/Inspect and tap **Shift** to put back a held throwable instead of holding Right-Click.
 
 ## Game Modes
 - **Standard Elimination:** Choose `1–3` AI opponents (drawn randomly from 5 distinct personalities) and `1–5` starting lives.
