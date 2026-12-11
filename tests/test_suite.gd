@@ -17,6 +17,7 @@ func _init() -> void:
 	_test_all_8_throwables()
 	_test_save_and_store()
 	_test_sandbox_ephemeral_save()
+	_test_sandbox_controller_hooks()
 	_test_ai_personalities_and_brain()
 	_test_nonzero_local_seat_index()
 
@@ -333,6 +334,43 @@ func _test_sandbox_ephemeral_save() -> void:
 	sb_sm.record_endless_run(42, 30)
 	var reloaded_real := SaveManager.new(real_sm.save_path)
 	_assert(reloaded_real.rope_coins == 50 and reloaded_real.endless_best_round == 0, "Sandbox coins & records never pollute real save file")
+
+
+func _test_sandbox_controller_hooks() -> void:
+	var sm := SaveManager.create_sandbox()
+	var mc := MatchController.new(sm)
+	mc.start_match(GameState.Mode.STANDARD, 3, 3)
+
+	# Strictly disabled when sandbox_enabled == false
+	_assert(not mc.sandbox_grant_ability(0, "brass_bell"), "Sandbox hooks rejected when sandbox_enabled is false")
+	var blocked := mc.sandbox_force_ability(1, "ink_bomb", 0)
+	_assert(not blocked.get("ok", true), "sandbox_force_ability rejected outside sandbox")
+
+	mc.sandbox_enabled = true
+	_assert(mc.sandbox_set_word("IRON MAIDEN"), "Sandbox sets custom word")
+	_assert(mc.state.secret_word == "IRON MAIDEN", "Custom word normalized and applied")
+	var last_ch := mc.sandbox_leave_one_letter()
+	_assert(last_ch.length() == 1 and mc.state.get_unguessed_secret_letters().size() == 1, "sandbox_leave_one_letter leaves exactly 1 hidden letter")
+
+	# Force AI Ink Bomb on local player while preserving local player's active turn
+	mc.state.turn_index = 0
+	mc.state.phase = GameState.Phase.LETTER_PHASE
+	var ink_res := mc.sandbox_force_ability(1, "ink_bomb", 0)
+	_assert(ink_res.get("ok", false) and mc.state.seats[0].inked_turns == 1, "Forced AI Ink Bomb applies real ink to local seat")
+	_assert(mc.state.turn_index == 0 and mc.state.phase == GameState.Phase.LETTER_PHASE, "Forced AI ability preserves local player's active turn")
+
+	# Grant Brass Bell to local seat and verify ringing it clears the ink
+	_assert(mc.sandbox_grant_ability(0, "brass_bell"), "Sandbox grants Brass Bell to local seat")
+	var bell_clear := mc.dispatch(GameCommands.use_ability(0, "brass_bell"))
+	_assert(bell_clear.get("ok", false) and mc.state.seats[0].inked_turns == 0 and mc.state.turn_index == 1, "Brass Bell clears forced ink and advances turn")
+
+	# Forced Brass Bell from AI advances turn as expected
+	var ai_bell := mc.sandbox_force_ability(2, "brass_bell")
+	_assert(ai_bell.get("ok", false) and mc.state.turn_index == 2, "Forced Brass Bell advances active turn")
+
+	# Setting limbs to 6 triggers hanging loss
+	mc.sandbox_set_limbs(6)
+	_assert(mc.state.phase == GameState.Phase.ROUND_OVER, "sandbox_set_limbs(6) triggers real hanging loss")
 
 
 func _test_ai_personalities_and_brain() -> void:
