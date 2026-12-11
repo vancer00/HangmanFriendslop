@@ -11,6 +11,7 @@ var letter_board: LetterBoard3D
 var slate_word_label: Label3D
 var slate_info_label: Label3D
 var slate_timer_label: Label3D
+var slate_vowel_label: Label3D
 var gamble_lever_mesh: MeshInstance3D
 var gamble_lever_mat: StandardMaterial3D
 
@@ -20,6 +21,9 @@ var _throwable_slots: Array[Node3D] = []
 var _squeaky_slot: Node3D
 var _exposed_label: Label3D
 var _slate_ink_overlay: Node3D
+var _tray_lock_overlay: Node3D
+var _tray_lock_mat: StandardMaterial3D
+var _tray_lock_label: Label3D
 
 
 func _ready() -> void:
@@ -103,6 +107,48 @@ func _build_trays() -> void:
 	_exposed_label.visible = false
 	add_child(_exposed_label)
 
+	# Visual lock/haze over ability tray when silenced (Voodoo Pin) or stunned (Cinderblock)
+	_tray_lock_overlay = Node3D.new()
+	_tray_lock_overlay.position = Vector3(-0.41, 0.89, 0.0)
+	_tray_lock_overlay.visible = false
+	add_child(_tray_lock_overlay)
+
+	var cage := MeshInstance3D.new()
+	var cbox := BoxMesh.new()
+	cbox.size = Vector3(0.32, 0.14, 0.34)
+	cage.mesh = cbox
+	_tray_lock_mat = StandardMaterial3D.new()
+	_tray_lock_mat.albedo_color = Color(0.36, 0.12, 0.48, 0.42)
+	_tray_lock_mat.emission_enabled = true
+	_tray_lock_mat.emission = Color(0.55, 0.2, 0.72)
+	_tray_lock_mat.emission_energy_multiplier = 0.75
+	_tray_lock_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	cage.material_override = _tray_lock_mat
+	_tray_lock_overlay.add_child(cage)
+
+	# Crossed seal bars across tray top
+	var bar_mat := StandardMaterial3D.new()
+	bar_mat.albedo_color = Color(0.18, 0.14, 0.2)
+	bar_mat.metallic = 0.6
+	bar_mat.roughness = 0.45
+	for ang in [-45.0, 45.0]:
+		var bar := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.36, 0.014, 0.022)
+		bar.mesh = bm
+		bar.position = Vector3(0.0, 0.075, 0.0)
+		bar.rotation_degrees = Vector3(0.0, ang, 0.0)
+		bar.material_override = bar_mat
+		_tray_lock_overlay.add_child(bar)
+
+	_tray_lock_label = Label3D.new()
+	_tray_lock_label.position = Vector3(0.0, 0.17, 0.0)
+	_tray_lock_label.font_size = 22
+	_tray_lock_label.pixel_size = 0.0020
+	_tray_lock_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_tray_lock_label.modulate = Color(0.92, 0.55, 1.0)
+	_tray_lock_overlay.add_child(_tray_lock_label)
+
 
 func _build_human_controls() -> void:
 	# QWERTY Letter Board in center of human table
@@ -146,6 +192,15 @@ func _build_human_controls() -> void:
 	slate_timer_label.pixel_size = 0.0015
 	slate_timer_label.modulate = Color(0.95, 0.45, 0.32)
 	slate.add_child(slate_timer_label)
+
+	# Persistent private Vowel Scanner badge on local tabletop slate
+	slate_vowel_label = Label3D.new()
+	slate_vowel_label.position = Vector3(0.0, 0.155, 0.022)
+	slate_vowel_label.font_size = 24
+	slate_vowel_label.pixel_size = 0.0016
+	slate_vowel_label.modulate = Color(0.35, 0.92, 0.98)
+	slate_vowel_label.visible = false
+	slate.add_child(slate_vowel_label)
 
 	# Ink Bomb splatter blotches partially obscuring tabletop slate while inked
 	_slate_ink_overlay = Node3D.new()
@@ -213,6 +268,26 @@ func sync_seat(seat: GameState.PlayerSeat, state: GameState) -> void:
 	else:
 		_exposed_label.visible = false
 
+	if _tray_lock_overlay != null:
+		var is_silenced := seat.alive and seat.silenced_turns > 0
+		var is_stunned := seat.alive and seat.item_phase_cancelled
+		_tray_lock_overlay.visible = is_silenced or is_stunned
+		if is_silenced and is_stunned:
+			_tray_lock_mat.albedo_color = Color(0.45, 0.14, 0.45, 0.48)
+			_tray_lock_mat.emission = Color(0.75, 0.22, 0.72)
+			_tray_lock_label.text = "SILENCED + STUNNED"
+			_tray_lock_label.modulate = Color(1.0, 0.55, 0.92)
+		elif is_silenced:
+			_tray_lock_mat.albedo_color = Color(0.36, 0.12, 0.48, 0.44)
+			_tray_lock_mat.emission = Color(0.58, 0.22, 0.78)
+			_tray_lock_label.text = "SILENCED\n(Voodoo Pin)"
+			_tray_lock_label.modulate = Color(0.92, 0.55, 1.0)
+		elif is_stunned:
+			_tray_lock_mat.albedo_color = Color(0.35, 0.32, 0.28, 0.46)
+			_tray_lock_mat.emission = Color(0.82, 0.58, 0.25)
+			_tray_lock_label.text = "STUNNED\n(Cinderblock)"
+			_tray_lock_label.modulate = Color(1.0, 0.78, 0.42)
+
 	if is_local_seat and letter_board != null:
 		var is_inked := seat.inked_turns > 0
 		letter_board.sync_with_state(state, is_inked)
@@ -228,9 +303,18 @@ func sync_seat(seat: GameState.PlayerSeat, state: GameState) -> void:
 		slate_info_label.text = "Category: %s%s%s" % [state.category, dt_part, clue_part]
 		var active_s := state.get_active_seat()
 		var t_val := state.solve_timer if state.phase == GameState.Phase.WORD_SOLVE_PHASE else state.letter_timer
-		slate_timer_label.text = "%s's Turn — %.0fs | Limbs: %d/6" % [
-			active_s.display_name if active_s else "", ceilf(t_val), state.limbs
+		var dir_tag := "  [↺ REVERSED]" if state.turn_direction < 0 else ("  [↻ CW]" if state.get_alive_count() > 2 else "")
+		slate_timer_label.text = "%s's Turn — %.0fs | Limbs: %d/6%s" % [
+			active_s.display_name if active_s else "", ceilf(t_val), state.limbs, dir_tag
 		]
+		if slate_vowel_label != null:
+			if seat.scanned_vowels >= 0:
+				slate_vowel_label.text = "VOWEL SCAN: %d UNGUESSED VOWEL%s LEFT" % [
+					seat.scanned_vowels, "" if seat.scanned_vowels == 1 else "S"
+				]
+				slate_vowel_label.visible = true
+			else:
+				slate_vowel_label.visible = false
 
 
 func _sync_candles(lives: int) -> void:

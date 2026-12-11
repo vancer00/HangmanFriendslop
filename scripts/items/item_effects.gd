@@ -111,8 +111,11 @@ static func apply_ability(state: GameState, user_seat: int, item_id: String, tar
 			for ch in state.get_unguessed_secret_letters():
 				if vowels.has(ch):
 					remaining += 1
+			seat.scanned_vowels = remaining
 			result["vowel_count"] = remaining
-			result["message"] = "Vowel Scanner: %d unguessed vowel(s) remain!" % remaining
+			result["private_message"] = "Vowel Scanner: %d unguessed vowel(s) remain!" % remaining
+			result["public_message"] = "%s used Vowel Scanner!" % seat.display_name
+			result["message"] = result["private_message"]
 		"loaded_dice":
 			var roll := rng.randi_range(0, 1)
 			if roll == 0:
